@@ -3,9 +3,12 @@
 package rosedb
 
 import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/prince776/go-dst-kit/dsttest"
 )
@@ -15,7 +18,7 @@ type plant struct {
 	bug    string         // $DSTBUG
 	faults dsttest.Faults // the sweep it runs in
 	sc     scenario
-	check  string // the failure's prefix: the check that must catch it
+	check  string // a regexp the failure must match: the check that must catch it
 	why    string
 	// without, if set, is a known fix left off: the bug is upstream's own
 	// (bug is then empty).
@@ -24,27 +27,39 @@ type plant struct {
 }
 
 var plants = []plant{
-	{"skip-commit-sync", dsttest.Faults{Crash: true, Disk: true}, scenario{}, "D/A after a crash",
+	{"skip-commit-sync", crashes, scenario{}, "^D/A after a crash",
 		"D1: a Sync=true commit skips its fsync; a crash loses acknowledged synced writes", "", 0},
-	{"index-without-batch-end", dsttest.Faults{Crash: true, Disk: true}, scenario{}, "D/A after a crash",
+	{"index-without-batch-end", crashes, scenario{}, "^D/A after a crash",
 		"A1: recovery applies a batch's records without its end record; a torn batch recovers in part (no prefix)", "", 0},
-	{"no-sync-on-rotate", dsttest.Faults{Crash: true, Disk: true}, scenario{}, "D/A after a crash",
+	// An unsynced rolled segment surfaces as lost writes (D/A) or, torn, as
+	// damage in an older segment, which Open rightly refuses (R1), or as
+	// an index pointing at what's gone.
+	{"no-sync-on-rotate", crashes, scenario{}, "^(D/A after a crash|R1:|after Open:)",
 		"D3: a rolled segment isn't synced, but DB.Sync syncs only the active one", "", 0},
-	{"skip-commit-sync", dsttest.Faults{}, scenario{finalPowerLoss: true}, "D/A after a crash",
-		"the power-loss final: with no other fault, only the final power loss can catch it", "", 0},
-	{"stale-index-update", dsttest.Faults{}, scenario{}, "C1:",
+	{"buffer-until-sync", kills, scenario{}, "^D/A after a kill",
+		"D2: the WAL keeps appends in memory until Sync; a kill loses acknowledged writes", "", 0},
+	{"db-sync-noop", dsttest.Faults{}, scenario{finalPowerLoss: true}, "^D/A after a crash",
+		"the power-loss final: DB.Sync does nothing; only the final power loss can catch it (the boot check after it reports the loss)", "", 0},
+	{"stale-index-update", dsttest.Faults{}, scenario{}, "^C1:",
 		"C1: a commit doesn't move an existing key's index entry; reads return the old value", "", 0},
-	{"get-truncates", dsttest.Faults{}, scenario{}, "C1/C3:",
+	{"get-truncates", dsttest.Faults{}, scenario{}, "^C1/C3:",
 		"C3: Get drops a value's last byte", "", 0},
-	{"scan-skips-first", dsttest.Faults{}, scenario{}, "C2:",
+	{"scan-skips-first", dsttest.Faults{}, scenario{}, "^C2:",
 		"C2: an iterator skips its first entry", "", 0},
-	{"merge-copies-stale", dsttest.Faults{}, scenario{}, "",
+	{"merge-copies-stale", dsttest.Faults{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
 		"M1: merge copies superseded records; deleted or overwritten values come back", "", 0},
-	{"reopen-skips-active-segment", dsttest.Faults{}, scenario{}, "",
-		"R2 and the quiet run: recovery doesn't replay the active segment; a clean reopen loses writes", "", 0},
-	{"", dsttest.Faults{Crash: true, Disk: true}, scenario{}, "R1: Open failed",
+	{"reopen-skips-active-segment", dsttest.Faults{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
+		"R2 and the quiet run: recovery doesn't replay the active segment; a reopen loses writes", "", 0},
+	{"no-dir-lock", dsttest.Faults{}, scenario{}, "^E1:",
+		"E1: Open takes no directory lock; a second instance opens the same directory", "", 0},
+	{"", crashes, scenario{}, "^R1: Open failed",
 		"R1: upstream's own recovery, which fails on a torn tail (finding 3)", "truncate-torn-tail", 300},
 }
+
+var (
+	crashes = dsttest.Faults{Crash: true, Disk: true}
+	kills   = dsttest.Faults{Kill: true}
+)
 
 // Verifies: every check of the contract test catches the bug meant for it.
 // Fails if: a planted bug passes its sweep, or is caught only by some other
@@ -58,7 +73,14 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		if p.without != "" {
 			name = "without-" + p.without
 		}
-		t.Run(name+"/"+map[bool]string{true: "crashes", false: "no faults"}[p.faults.Crash], func(t *testing.T) {
+		sweep := "no faults"
+		switch {
+		case p.faults.Crash:
+			sweep = "crashes"
+		case p.faults.Kill:
+			sweep = "kills"
+		}
+		t.Run(name+"/"+sweep, func(t *testing.T) {
 			t.Setenv("DSTBUG", p.bug)
 			if p.without != "" {
 				t.Setenv("DSTFIX", strings.ReplaceAll(knownFixes, p.without, ""))
@@ -70,10 +92,21 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 			}
 			rep := dsttest.Sweep(o, func(h *dsttest.Harness) { contract(h, p.sc) })
 			byCheck := 0
+			re := regexp.MustCompile(p.check)
+			labels := map[string]int{} // every failure, by the check that made it
+			example := map[string]string{}
 			for _, f := range rep.Failed {
-				if strings.Contains(f.Err.Error(), p.check) {
+				msg := f.Err.Error()
+				if re.MatchString(msg) {
 					byCheck++
 				}
+				label := checkLabel(msg)
+				if labels[label]++; labels[label] == 1 {
+					example[label] = fmt.Sprintf("seed %d: %s", f.Seed, firstLine(msg))
+				}
+			}
+			for _, l := range slices.Sorted(maps.Keys(labels)) {
+				t.Logf("  %3d by %s (e.g. %s)", labels[l], l, example[l])
 			}
 			switch {
 			case len(rep.Failed) == 0:
@@ -87,11 +120,18 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 	}
 }
 
+// checkLabel is the check a failure message names: the text before its
+// first colon (as "D/A after a crash", "C1", `final check "..." failed`).
+func checkLabel(msg string) string {
+	if i := strings.Index(msg, ": "); i >= 0 {
+		msg = msg[:i]
+	}
+	return msg[:min(len(msg), 100)]
+}
+
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
 	return s[:min(len(s), 240)]
 }
-
-var _ = time.Second

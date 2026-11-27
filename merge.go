@@ -2,6 +2,7 @@ package rosedb
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -39,6 +40,12 @@ func (db *DB) Merge(reopenAfterDone bool) error {
 
 	db.mu.Lock()
 	defer db.mu.Unlock()
+
+	if fix("close-waits-merge") && db.closed {
+		// Closed since doMerge: the finished merge is installed by the
+		// next Open, not here, under another instance's feet.
+		return ErrDBClosed
+	}
 
 	// close current files
 	_ = db.closeFiles()
@@ -192,6 +199,19 @@ func (db *DB) doMerge() error {
 
 func (db *DB) openMergeDB() (*DB, error) {
 	mergePath := mergeDirPath(db.dir)
+	if fix("merge-dir-remove-safe") {
+		// A merge left here finished may be removed only after its
+		// MERGEFIN is durably gone: else a crash during the removal can
+		// leave a finished merge missing files, which Open installs.
+		mergeFin := wal.SegmentFileName(mergePath, mergeFinNameSuffix, 1)
+		if err := db.w.FS().Remove(mergeFin); err == nil {
+			if err := dst.SyncDir(db.w.FS(), mergePath); err != nil {
+				return nil, err
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	// delete the merge directory if it exists
 	if err := db.w.FS().RemoveAll(mergePath); err != nil {
 		return nil, err
@@ -286,6 +306,11 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	if err != nil {
 		return err
 	}
+	if fix("merge-unfinished-discarded") && mergeFinSegmentId == 0 {
+		// The merge didn't finish: discard it (the deferred RemoveAll),
+		// installing nothing, its hint file least of all.
+		return nil
+	}
 	// now we get the merge finished segment id, so all the segment id less than the merge finished segment id
 	// should be moved to the original data directory, and the original data files should be deleted.
 	for fileId := uint32(1); fileId <= mergeFinSegmentId; fileId++ {
@@ -299,6 +324,13 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 		// 	return err
 		// }
 
+		if fix("merge-install-idempotent") {
+			// Installed already (an interrupted install, run again): the
+			// file here is the merged one; keep it.
+			if _, err := fsys.Stat(wal.SegmentFileName(mergeDirPath, dataFileNameSuffix, fileId)); os.IsNotExist(err) {
+				continue
+			}
+		}
 		// remove the original data file
 		if _, err = fsys.Stat(destFile); err == nil {
 			if err = fsys.Remove(destFile); err != nil {
@@ -312,8 +344,15 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	// copy MERGEFINISHED and HINT files to the original data directory
 	// there is only one merge finished file, so the file id is always 1,
 	// the same as the hint file.
-	copyFile(mergeFinNameSuffix, 1, true)
-	copyFile(hintFileNameSuffix, 1, true)
+	if fix("merge-unfinished-discarded") {
+		// The hint file first: once MERGEFIN leaves the merge directory
+		// nothing there is installed again.
+		copyFile(hintFileNameSuffix, 1, true)
+		copyFile(mergeFinNameSuffix, 1, true)
+	} else {
+		copyFile(mergeFinNameSuffix, 1, true)
+		copyFile(hintFileNameSuffix, 1, true)
+	}
 
 	if fix("merge-sync") {
 		// The renames must be durable before the merge directory goes.
@@ -340,6 +379,10 @@ func getMergeFinSegmentId(fsys dst.FS, mergePath string) (wal.SegmentID, error) 
 	// And the first 7 bytes are chunk header.
 	mergeFinBuf := make([]byte, 4)
 	if _, err := mergeFinFile.ReadAt(mergeFinBuf, 7); err != nil {
+		if fix("merge-unfinished-discarded") && errors.Is(err, io.EOF) {
+			// Created but never written: the merge didn't finish.
+			return 0, nil
+		}
 		return 0, err
 	}
 	mergeFinSegmentId := binary.LittleEndian.Uint32(mergeFinBuf)

@@ -1,3 +1,55 @@
+# This fork: deterministic simulation testing of rosedb
+
+This is `prince776/rosedb`, branch `dst`: rosedb run under
+[go-dst-kit](https://github.com/prince776/go-dst-kit), with its WAL from
+`prince776/wal` branch `dst`. Every goroutine, lock, timer, clock read and
+file operation goes through a `*dst.World`: the real one in production
+(rosedb behaves as upstream), a simulated one in tests, where a seed
+decides the whole run (scheduling, power losses that drop or tear
+unsynced writes, process kills, full disks, EIO) and any failure replays
+exactly. The migration is mechanical and rerunnable
+(`.dstmigrate/run.sh`). The full write-up, with every check, finding,
+planted bug and the comparison with rosedb's issue tracker, is
+[DST.md](DST.md).
+
+## Bugs found
+
+Base: rosedb `ebb22b6` (upstream main) with wal `v1.3.8`. Each fix branch
+is based on `ebb22b6` and holds a plain Go test on the real filesystem
+that fails on unmodified upstream and passes with the fix.
+
+| # | Bug | Effect | Upstream reproduction | Fix branch | Reported? |
+|---|---|---|---|---|---|
+| 1 | A new WAL segment's directory entry is never fsynced | A power loss can remove a whole segment, synced writes included | Needs a power cut; simulation only | (candidate fix `segment-dir-sync` in the sim) | In part: wal#51 |
+| 2 | Merge output is never fsynced, then installed over the synced originals | After a power loss Open fails, or synced data is gone | Needs a power cut; simulation only | (`merge-sync` in the sim) | Yes: #345 |
+| 3 | A torn last write makes Open fail with invalid crc; torn inside a header, Open panics | The database won't open after a crash | `TestDB_Open_TornLastWrite`, `_TornLastWriteHeader`: invalid crc; panic | `fix/torn-tail` (+ wal `fix/torn-tail`) | Yes: wal#51 |
+| 4 | Iterators race with `Merge(true)` | Scans silently miss existing keys, or fail ("segment file N.SEG not found") | Simulation only | (`iterator-merge-safe` in the sim) | New |
+| 5 | Close checks for a running merge without the lock; a merge starting in between installs an empty merge | Every merged key lost, synced ones too, no error | `TestDB_Merge_CloseBetweenMergeCheckAndLock`: 1000 of 1000 keys lost, 10 of 10 runs | `fix/close-during-merge` | New |
+| 6 | `BytesPerSync` does nothing (batches use `WriteAll`, which ignores it) | With Sync off nothing is fsynced until a segment fills | `TestDB_BytesPerSync_Fsyncs` (strace): 0 fsyncs for 256KB at BytesPerSync 4KB; 64 with the fix | `fix/bytes-per-sync` | New |
+| 7 | Open installs the hint file of a merge that didn't finish | After a kill or crash mid-merge, keys read stale, wrong or missing; an empty MERGEFIN makes Open fail with EOF | `TestDB_Merge_Unfinished_*`: 500 of 1000 keys wrong; EOF | `fix/unfinished-merge-hint` | New |
+| 8 | A finished, uninstalled merge is removed file by file without syncs | A power loss mid-removal keeps MERGEFIN without the hint file; Open installs it and keys vanish | Needs a power cut; simulation only | (`merge-dir-remove-safe` in the sim) | New |
+| 9 | A `Merge(true)` that fails while reloading keeps serving its half-built index | Existing keys read as not found after an EIO | Simulation only (disk errors) | none (classified only) | New |
+| 10 | After a failed fsync the WAL appends on (fsyncgate) | A power loss later loses acknowledged synced writes, or Open fails | Simulation only (disk errors) | none (classified only) | New |
+| 11 | Re-running an interrupted merge install deletes the segments it installed | Keys lost; reads fail "segment file 1.SEG not found" | Simulation only | (`merge-install-idempotent` in the sim) | Yes: #350, PR #348 |
+
+## How to run
+
+The simulation (needs `go.work` with `../wal` and go-dst-kit, or the
+pinned versions in go.mod):
+
+```
+go test -run 'TestDST' .                  # default build: upstream behaviour, sweeps that avoid the known bugs
+go test -tags dstbugs -run 'TestDST' .    # full sweeps with every candidate fix on, one test per finding, planted bugs
+go test -tags dstbugs -run '^TestDSTCrashesFixed$' -dst.seed=159 -dst.v .   # replay one seed with its event log
+```
+
+The upstream reproductions: check out a fix branch, then
+`go test -run <test> .` (for `TestDB_BytesPerSync_Fsyncs`, on Linux with
+strace installed); `git checkout ebb22b6 -- <the fixed files>` (and go.mod and go.sum, on
+`fix/torn-tail`) shows the failure on unmodified upstream.
+
+---
+
 <div align="center">
 <img src="docs/imgs/logo/png/rosedb-logo-740.png" alt="rosedb" width="440">
 </div>

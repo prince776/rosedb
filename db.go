@@ -45,6 +45,7 @@ type DB struct {
 	index            index.Indexer
 	options          Options
 	fileLock         dirLock
+	bytesSinceSync   uint32 // fix bytes-per-sync: WAL bytes since a sync
 	mu               dst.RWMutex
 	closed           bool
 	mergeRunning     uint32 // indicate if the database is merging
@@ -80,7 +81,7 @@ func Open(options Options) (*DB, error) {
 	if err := checkOptions(options); err != nil {
 		return nil, err
 	}
-	w, dir, realDir, err := worldFor(options)
+	w, dir, err := worldFor(options)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func Open(options Options) (*DB, error) {
 	}
 
 	// create file lock, prevent multiple processes from using the same database directory
-	fileLock, hold, err := lockDir(w, dir, realDir)
+	fileLock, hold, err := lockDir(w, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -201,11 +202,21 @@ func (db *DB) Close() error {
 	}
 
 	// wait for any running merge operation to complete
-	for atomic.LoadUint32(&db.mergeRunning) == 1 {
-		db.w.Sleep(time.Millisecond * 100)
+	if fix("close-waits-merge") {
+		// doMerge sets mergeRunning under db.mu: check it under db.mu, so
+		// no merge starts between the check and closing the files.
+		db.mu.Lock()
+		for atomic.LoadUint32(&db.mergeRunning) == 1 {
+			db.mu.Unlock()
+			db.w.Sleep(time.Millisecond * 100)
+			db.mu.Lock()
+		}
+	} else {
+		for atomic.LoadUint32(&db.mergeRunning) == 1 {
+			db.w.Sleep(time.Millisecond * 100)
+		}
+		db.mu.Lock()
 	}
-
-	db.mu.Lock()
 	defer db.mu.Unlock()
 
 	if err := db.closeFiles(); err != nil {
@@ -247,6 +258,9 @@ func (db *DB) Sync() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
+	if bug("db-sync-noop") {
+		return nil
+	}
 	return db.dataFiles.Sync()
 }
 

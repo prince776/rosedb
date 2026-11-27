@@ -12,17 +12,15 @@ require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
-	golang.org/x/sys v0.11.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 require (
 	github.com/bwmarrin/snowflake v0.3.0
-	github.com/gofrs/flock v0.8.1
-	github.com/prince776/go-dst-kit v0.2.1-0.20261127162420-bd9c248a83e0
+	github.com/prince776/go-dst-kit v0.2.1-0.20261127182109-8c1fe2376907
 	github.com/robfig/cron/v3 v3.0.0
 	github.com/stretchr/testify v1.9.0
 )
 
-replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127164645-8248a0572370
+replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127172850-19636112b26c

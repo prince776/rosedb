@@ -86,7 +86,6 @@ func (w *Watcher) sendEvent(c dst.Chan[*Event]) {
 				event := w.getEvent()
 				if event == nil {
 					w.w.Sleep(100 * time.Millisecond)
-
 					continue
 				}
 				{

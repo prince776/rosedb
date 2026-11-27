@@ -28,7 +28,18 @@ type Iterator struct {
 // NewIterator initializes and returns a new database iterator with the specified options.
 // The iterator is automatically positioned at the first valid entry.
 func (db *DB) NewIterator(opts IteratorOptions) *Iterator {
-	indexIter := db.index.Iterator(opts.Reverse)
+	var indexIter index.IndexIterator
+	if fix("iterator-merge-safe") {
+		// Merge(true) replaces the index and the files under db.mu: clone
+		// a whole index, not one being reloaded. (Only the clone: the
+		// skipToNext below takes db.mu itself, and a recursive RLock
+		// deadlocks once a writer waits.)
+		db.mu.RLock()
+		indexIter = db.index.Iterator(opts.Reverse)
+		db.mu.RUnlock()
+	} else {
+		indexIter = db.index.Iterator(opts.Reverse)
+	}
 	iterator := &Iterator{
 		db:        db,
 		indexIter: indexIter,
@@ -126,8 +137,24 @@ func (it *Iterator) skipToNext() {
 			continue
 		}
 
-		// read the record from data file
-		chunk, err := it.db.dataFiles.Read(position)
+		var chunk []byte
+		var err error
+		if fix("iterator-merge-safe") {
+			// The key's position now, under db.mu: a merge may have
+			// moved it since the index was cloned.
+			it.db.mu.RLock()
+			if position = it.db.index.Get(key); position != nil {
+				chunk, err = it.db.dataFiles.Read(position)
+			}
+			it.db.mu.RUnlock()
+			if position == nil { // deleted since
+				it.indexIter.Next()
+				continue
+			}
+		} else {
+			// read the record from data file
+			chunk, err = it.db.dataFiles.Read(position)
+		}
 		if err != nil {
 			it.lastError = err
 			if !it.options.ContinueOnError {

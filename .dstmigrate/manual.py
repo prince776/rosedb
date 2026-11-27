@@ -36,11 +36,11 @@ edit("db.go", [
      "	dir              string     // DirPath, relative to the World's filesystem\n}"),
     ("	if err := checkOptions(options); err != nil {\n		return nil, err\n	}\n",
      "	if err := checkOptions(options); err != nil {\n		return nil, err\n	}\n"
-     "	w, dir, realDir, err := worldFor(options)\n	if err != nil {\n		return nil, err\n	}\n"),
+     "	w, dir, err := worldFor(options)\n	if err != nil {\n		return nil, err\n	}\n"),
     ("__w.FS().Stat(options.DirPath)", "w.FS().Stat(dir)"),
     ("__w.FS().MkdirAll(options.DirPath,", "w.FS().MkdirAll(dir,"),
     ("	fileLock := flock.New(filepath.Join(options.DirPath, fileLockName))\n	hold, err := fileLock.TryLock()\n",
-     "	fileLock, hold, err := lockDir(w, dir, realDir)\n"),
+     "	fileLock, hold, err := lockDir(w, dir)\n"),
     ("	if err = loadMergeFiles(options.DirPath); err != nil {", "	if err = loadMergeFiles(w.FS(), dir); err != nil {"),
     ("		encodeHeader: make([]byte, maxLogRecordHeaderSize),\n	}",
      "		encodeHeader: make([]byte, maxLogRecordHeaderSize),\n		w:            w,\n		dir:          dir,\n	}"),
@@ -49,7 +49,6 @@ edit("db.go", [
     ("__w.Go(func() { goArg1.sendEvent(goArg2) })", "w.Go(func() { goArg1.sendEvent(goArg2) })"),
     ("		SegmentFileExt: dataFileNameSuffix,\n", "		SegmentFileExt: dataFileNameSuffix,\n		World:          db.w,\n"),
     ("		DirPath:        db.options.DirPath,\n		SegmentSize:    db.options.SegmentSize,", "		DirPath:        db.dir,\n		SegmentSize:    db.options.SegmentSize,"),
-    ("		db.w.Sleep(time.Millisecond * 100)\n\n", "		db.w.Sleep(time.Millisecond * 100)\n"),
     ("	diskSize, err := utils.DirSize(db.options.DirPath)", "	diskSize, err := utils.DirSize(db.w.FS(), db.dir)"),
     ("	mergeFinSegmentId, err := getMergeFinSegmentId(db.options.DirPath)", "	mergeFinSegmentId, err := getMergeFinSegmentId(db.w.FS(), db.dir)"),
     ('	"github.com/gofrs/flock"\n', ''),
@@ -221,4 +220,141 @@ edit("db.go", [
      "				if terr := db.dataFiles.TruncateActiveSegment(reader.CurrentChunkPosition()); terr != nil {\n					return terr\n				}\n"
      "				break\n			}\n"
      "			return err\n		}\n		// decode and get log record"),
+])
+edit("iterator.go", [
+    ("	indexIter := db.index.Iterator(opts.Reverse)\n",
+     "	var indexIter index.IndexIterator\n"
+     "	if fix(\"iterator-merge-safe\") {\n"
+     "		// Merge(true) replaces the index and the files under db.mu: clone\n"
+     "		// a whole index, not one being reloaded. (Only the clone: the\n"
+     "		// skipToNext below takes db.mu itself, and a recursive RLock\n"
+     "		// deadlocks once a writer waits.)\n"
+     "		db.mu.RLock()\n		indexIter = db.index.Iterator(opts.Reverse)\n		db.mu.RUnlock()\n"
+     "	} else {\n		indexIter = db.index.Iterator(opts.Reverse)\n	}\n"),
+    ("		position := it.indexIter.Value()\n		if position == nil {\n			it.indexIter.Next()\n			continue\n		}\n\n		// read the record from data file\n		chunk, err := it.db.dataFiles.Read(position)\n",
+     "		position := it.indexIter.Value()\n		if position == nil {\n			it.indexIter.Next()\n			continue\n		}\n\n"
+     "		var chunk []byte\n		var err error\n"
+     "		if fix(\"iterator-merge-safe\") {\n"
+     "			// The key's position now, under db.mu: a merge may have\n"
+     "			// moved it since the index was cloned.\n"
+     "			it.db.mu.RLock()\n"
+     "			if position = it.db.index.Get(key); position != nil {\n"
+     "				chunk, err = it.db.dataFiles.Read(position)\n			}\n"
+     "			it.db.mu.RUnlock()\n"
+     "			if position == nil { // deleted since\n				it.indexIter.Next()\n				continue\n			}\n"
+     "		} else {\n"
+     "			// read the record from data file\n"
+     "			chunk, err = it.db.dataFiles.Read(position)\n"
+     "		}\n"),
+])
+edit("db.go", [
+    ("	db.mu.Lock()\n	defer db.mu.Unlock()\n\n	return db.dataFiles.Sync()\n}",
+     "	db.mu.Lock()\n	defer db.mu.Unlock()\n\n	if bug(\"db-sync-noop\") {\n		return nil\n	}\n	return db.dataFiles.Sync()\n}"),
+])
+# fix close-waits-merge (finding 5): Close checked mergeRunning without
+# db.mu, so a merge could start between the check and closing the files;
+# and Merge(true)'s install ran on a database closed meanwhile.
+edit("db.go", [
+    ("	// wait for any running merge operation to complete\n	for atomic.LoadUint32(&db.mergeRunning) == 1 {\n		db.w.Sleep(time.Millisecond * 100)\n	}\n\n	db.mu.Lock()\n	defer db.mu.Unlock()\n",
+     "	// wait for any running merge operation to complete\n"
+     "	if fix(\"close-waits-merge\") {\n"
+     "		// doMerge sets mergeRunning under db.mu: check it under db.mu, so\n"
+     "		// no merge starts between the check and closing the files.\n"
+     "		db.mu.Lock()\n"
+     "		for atomic.LoadUint32(&db.mergeRunning) == 1 {\n"
+     "			db.mu.Unlock()\n			db.w.Sleep(time.Millisecond * 100)\n			db.mu.Lock()\n		}\n"
+     "	} else {\n"
+     "		for atomic.LoadUint32(&db.mergeRunning) == 1 {\n			db.w.Sleep(time.Millisecond * 100)\n		}\n"
+     "		db.mu.Lock()\n"
+     "	}\n"
+     "	defer db.mu.Unlock()\n"),
+])
+edit("merge.go", [
+    ("	db.mu.Lock()\n	defer db.mu.Unlock()\n\n	// close current files\n",
+     "	db.mu.Lock()\n	defer db.mu.Unlock()\n\n"
+     "	if fix(\"close-waits-merge\") && db.closed {\n"
+     "		// Closed since doMerge: the finished merge is installed by the\n"
+     "		// next Open, not here, under another instance's feet.\n"
+     "		return ErrDBClosed\n	}\n\n"
+     "	// close current files\n"),
+])
+# fix bytes-per-sync (finding 6): every write is a batch, written with
+# wal.WriteAll, which never applies BytesPerSync; count in Commit.
+edit("db.go", [
+    ("	fileLock         dirLock\n", "	fileLock         dirLock\n	bytesSinceSync   uint32 // fix bytes-per-sync: WAL bytes since a sync\n"),
+])
+edit("batch.go", [
+    ("	// flush wal if necessary\n	if (b.options.Sync || b.db.options.Sync) && !bug(\"skip-commit-sync\") {\n		if err := b.db.dataFiles.Sync(); err != nil {\n			return err\n		}\n	}\n",
+     "	// flush wal if necessary\n"
+     "	needSync := b.options.Sync || b.db.options.Sync\n"
+     "	if fix(\"bytes-per-sync\") && !needSync && b.db.options.BytesPerSync > 0 {\n"
+     "		// WriteAll doesn't apply BytesPerSync (the WAL does only in\n"
+     "		// Write), and every write is a batch: count here.\n"
+     "		for _, p := range chunkPositions {\n			b.db.bytesSinceSync += p.ChunkSize\n		}\n"
+     "		needSync = b.db.bytesSinceSync >= b.db.options.BytesPerSync\n"
+     "	}\n"
+     "	if needSync && !bug(\"skip-commit-sync\") {\n"
+     "		if err := b.db.dataFiles.Sync(); err != nil {\n			return err\n		}\n"
+     "		b.db.bytesSinceSync = 0\n"
+     "	}\n"),
+])
+# fix merge-unfinished-discarded (finding 7): with no MERGEFIN the merge
+# didn't finish; upstream still renamed its HINT over the live one.
+edit("merge.go", [
+    ("	mergeFinSegmentId, err := getMergeFinSegmentId(fsys, mergeDirPath)\n	if err != nil {\n		return err\n	}\n",
+     "	mergeFinSegmentId, err := getMergeFinSegmentId(fsys, mergeDirPath)\n	if err != nil {\n		return err\n	}\n"
+     "	if fix(\"merge-unfinished-discarded\") && mergeFinSegmentId == 0 {\n"
+     "		// The merge didn't finish: discard it (the deferred RemoveAll),\n"
+     "		// installing nothing, its hint file least of all.\n"
+     "		return nil\n	}\n"),
+])
+edit("merge.go", [
+    ("	mergeFinBuf := make([]byte, 4)\n	if _, err := mergeFinFile.ReadAt(mergeFinBuf, 7); err != nil {\n		return 0, err\n	}\n",
+     "	mergeFinBuf := make([]byte, 4)\n	if _, err := mergeFinFile.ReadAt(mergeFinBuf, 7); err != nil {\n"
+     "		if fix(\"merge-unfinished-discarded\") && errors.Is(err, io.EOF) {\n"
+     "			// Created but never written: the merge didn't finish.\n"
+     "			return 0, nil\n		}\n"
+     "		return 0, err\n	}\n"),
+])
+edit("merge.go", [("import (\n	\"encoding/binary\"\n", "import (\n	\"encoding/binary\"\n	\"errors\"\n")])
+# fix merge-dir-remove-safe (finding 8): a finished merge left uninstalled
+# is removed by the next merge with RemoveAll, file by file, unsynced; a
+# crash can keep its MERGEFIN without its HINT or data. Unfinish it first.
+edit("merge.go", [
+    ("	mergePath := mergeDirPath(db.dir)\n	// delete the merge directory if it exists\n	if err := db.w.FS().RemoveAll(mergePath); err != nil {\n		return nil, err\n	}\n",
+     "	mergePath := mergeDirPath(db.dir)\n"
+     "	if fix(\"merge-dir-remove-safe\") {\n"
+     "		// A merge left here finished may be removed only after its\n"
+     "		// MERGEFIN is durably gone: else a crash during the removal can\n"
+     "		// leave a finished merge missing files, which Open installs.\n"
+     "		mergeFin := wal.SegmentFileName(mergePath, mergeFinNameSuffix, 1)\n"
+     "		if err := db.w.FS().Remove(mergeFin); err == nil {\n"
+     "			if err := dst.SyncDir(db.w.FS(), mergePath); err != nil {\n				return nil, err\n			}\n"
+     "		} else if !os.IsNotExist(err) {\n			return nil, err\n		}\n"
+     "	}\n"
+     "	// delete the merge directory if it exists\n	if err := db.w.FS().RemoveAll(mergePath); err != nil {\n		return nil, err\n	}\n"),
+])
+# merge-unfinished-discarded, part 2: install the hint file before the
+# merge finished file, so that a merge directory without MERGEFIN never
+# holds a hint file an interrupted install still needs.
+edit("merge.go", [
+    ("	copyFile(mergeFinNameSuffix, 1, true)\n	copyFile(hintFileNameSuffix, 1, true)\n",
+     "	if fix(\"merge-unfinished-discarded\") {\n"
+     "		// The hint file first: once MERGEFIN leaves the merge directory\n"
+     "		// nothing there is installed again.\n"
+     "		copyFile(hintFileNameSuffix, 1, true)\n		copyFile(mergeFinNameSuffix, 1, true)\n"
+     "	} else {\n"
+     "		copyFile(mergeFinNameSuffix, 1, true)\n		copyFile(hintFileNameSuffix, 1, true)\n"
+     "	}\n"),
+])
+# fix merge-install-idempotent (finding 11): re-running an interrupted
+# install removed segments it had already installed.
+edit("merge.go", [
+    ("		// remove the original data file\n		if _, err = fsys.Stat(destFile); err == nil {\n",
+     "		if fix(\"merge-install-idempotent\") {\n"
+     "			// Installed already (an interrupted install, run again): the\n"
+     "			// file here is the merged one; keep it.\n"
+     "			if _, err := fsys.Stat(wal.SegmentFileName(mergeDirPath, dataFileNameSuffix, fileId)); os.IsNotExist(err) {\n"
+     "				continue\n			}\n		}\n"
+     "		// remove the original data file\n		if _, err = fsys.Stat(destFile); err == nil {\n"),
 ])

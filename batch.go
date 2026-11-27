@@ -502,10 +502,20 @@ func (b *Batch) Commit() error {
 	}
 
 	// flush wal if necessary
-	if (b.options.Sync || b.db.options.Sync) && !bug("skip-commit-sync") {
+	needSync := b.options.Sync || b.db.options.Sync
+	if fix("bytes-per-sync") && !needSync && b.db.options.BytesPerSync > 0 {
+		// WriteAll doesn't apply BytesPerSync (the WAL does only in
+		// Write), and every write is a batch: count here.
+		for _, p := range chunkPositions {
+			b.db.bytesSinceSync += p.ChunkSize
+		}
+		needSync = b.db.bytesSinceSync >= b.db.options.BytesPerSync
+	}
+	if needSync && !bug("skip-commit-sync") {
 		if err := b.db.dataFiles.Sync(); err != nil {
 			return err
 		}
+		b.db.bytesSinceSync = 0
 	}
 
 	// write to index

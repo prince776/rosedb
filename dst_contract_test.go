@@ -6,9 +6,29 @@ import (
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
-// TestDSTContract: the contract with scheduling only: no faults, and no
-// final power loss (findings 1 and 2 break that; TestDSTContractFixed in
-// the dstbugs build runs it with their candidate fixes).
+// The default build's sweeps avoid the paths known bugs break (DST.md
+// section 12): no final power loss (findings 1 and 2), no power-loss
+// crashes (1 to 3), no iterators beside merges (4), no Close racing a
+// merge (5). The dstbugs build
+// runs the full sweeps with every known fix on (dst_bugs_test.go).
+
+// defaultOpts pins off the iterators (finding 4) and a Close racing a
+// merge (finding 5).
+func defaultOpts(f dsttest.Faults) dsttest.Options {
+	o := contractOpts(f)
+	o.Features = map[string]bool{featIterators: false, featCloseRace: false}
+	return o
+}
+
+// TestDSTContract: the contract with scheduling only, no faults.
 func TestDSTContract(t *testing.T) {
-	dsttest.Run(t, contractOpts(dsttest.Faults{}), func(h *dsttest.Harness) { contract(h, scenario{}) })
+	dsttest.Run(t, defaultOpts(dsttest.Faults{}), func(h *dsttest.Harness) { contract(h, scenario{}) })
+}
+
+// TestDSTKills: process kills (the host stays up, so the disk keeps what
+// was written): every acknowledged write must survive (D2).
+func TestDSTKills(t *testing.T) {
+	dsttest.Run(t, defaultOpts(dsttest.Faults{Kill: true}), func(h *dsttest.Harness) {
+		contract(h, scenario{}, "restarted after a kill")
+	})
 }
