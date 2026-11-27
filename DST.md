@@ -341,3 +341,36 @@ go-dst-kit findings (branch `adopt/rosedb`):
 | dstmigrate didn't rewrite `os` file I/O | rewrites `os`/`ioutil` calls and `*os.File`; reports what has no World equivalent; test fails when the rewrite is disabled |
 | The real World's files reported `Name()` as the root's path joined to the name, so `Remove(f.Name())` failed on the real World but worked in simulation | Name is the name as opened; FS contract check `fs/name-as-opened` (failed on the real World before the fix) |
 | Strict identity checks read goroutine IDs through `runtime.Stack` (2µs, under the runtime's global print lock): a determinism-checked seed cost about 35x a plain one, and 92% of CPU was `runtime.Stack` | identity from the g pointer (assembly on amd64 and arm64, 2-4ns), law `[goid-identifies]` tested both ways; 40 all-strict seeds 177s -> 8s |
+
+## 12. Findings
+
+Each with a replay, the mechanism, and a classification (rosedb bug,
+harness bug, or a misreading of the contract).
+
+### 12.1 Synced writes lost: new segment files' directory entries are never fsynced (rosedb bug, D1)
+
+With `Sync` on, every Put fsyncs its segment file before returning. But
+neither wal nor rosedb ever fsyncs a directory, so the directory entry of
+a segment created by a roll (wal's `rotateActiveSegment`), by
+`OpenNewActiveSegment` (merge) or by the first Open is not durable. A
+power loss can remove the file, and with it every synced write it holds.
+
+- Found by: `TestDSTContract` (no faults; the final power loss after the
+  quiet run), seeds 1, 3 and 5 of the first sweep. Seed 5 (`Sync` on,
+  harsh write-back): before the power loss the directory held segments 1
+  to 9 (all synced); after it, segments 1 to 4. The crash kept a prefix
+  of the never-synced directory journal. 1,099 of 2,004 acknowledged,
+  synced writes were lost.
+- Minimal: `TestNewSegmentDirSync` (`dst_bugs_test.go`, `-tags
+  dstbugs`): 64 synced 4KB puts into 64KB segments, then a power loss.
+  Upstream rosedb loses synced puts on 18 of 40 seeds (34 of 64 in the
+  first); with the candidate fix (`DSTFIX=segment-dir-sync`: the WAL
+  fsyncs the directory when it creates a segment) all 40 keep every one.
+- Classification: rosedb (wal) bug, against D1. It needs POSIX's rule
+  that a new name is durable only after its directory is fsynced, which
+  the simulated disk's harsh mode follows (XFS-like, ext4
+  `data=writeback`); the ordered seeds (ext4's default `data=ordered`,
+  where a file's fsync commits the journal with the entry in it) don't
+  show it. How often real filesystems lose the entry varies; LevelDB and
+  RocksDB fsync the directory after creating files for this reason.
+- Replay: `go test -tags dstbugs -run TestNewSegmentDirSync -v .`

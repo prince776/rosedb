@@ -20,9 +20,9 @@ require (
 require (
 	github.com/bwmarrin/snowflake v0.3.0
 	github.com/gofrs/flock v0.8.1
-	github.com/prince776/go-dst-kit v0.2.0
+	github.com/prince776/go-dst-kit v0.2.1-0.20261127162420-bd9c248a83e0
 	github.com/robfig/cron/v3 v3.0.0
 	github.com/stretchr/testify v1.9.0
 )
 
-replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127150851-8ca7fca1c808
+replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127163518-f78fc67f2938
