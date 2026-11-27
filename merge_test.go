@@ -1,8 +1,10 @@
 package rosedb
 
 import (
+	"bytes"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -302,4 +304,68 @@ func TestDB_Merge_Concurrent_Put(t *testing.T) {
 		return true
 	})
 	assert.Equal(t, count, db.index.Size())
+}
+
+// unfinishedMerge leaves the directory as a merge interrupted before it
+// wrote its merge finished file leaves it: an earlier merge installed,
+// then half the keys overwritten and a second merge's output in the merge
+// directory. finish edits that output's MERGEFIN as the interruption did.
+// It returns the options and each key's latest value.
+func unfinishedMerge(t *testing.T, finish func(mergeFin string)) (Options, map[string][]byte) {
+	options := DefaultOptions
+	options.DirPath = filepath.Join(t.TempDir(), "rosedb")
+	db, err := Open(options)
+	require.NoError(t, err)
+
+	latest := make(map[string][]byte)
+	put := func(i int) {
+		key, value := utils.GetTestKey(i), utils.RandomValue(128)
+		require.NoError(t, db.Put(key, value))
+		latest[string(key)] = value
+	}
+	for i := 0; i < 1000; i++ {
+		put(i)
+	}
+	require.NoError(t, db.Merge(true)) // installed: HINT and MERGEFIN in the data directory
+	for i := 0; i < 1000; i += 2 {
+		put(i)
+	}
+	require.NoError(t, db.Merge(false)) // output left in the merge directory
+	require.NoError(t, db.Close())
+
+	finish(filepath.Join(mergeDirPath(options.DirPath), "000000001"+mergeFinNameSuffix))
+	return options, latest
+}
+
+func checkLatest(t *testing.T, options Options, latest map[string][]byte) {
+	db, err := Open(options)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	wrong := 0
+	for key, value := range latest {
+		got, err := db.Get([]byte(key))
+		if err != nil || !bytes.Equal(got, value) {
+			wrong++
+		}
+	}
+	assert.Equal(t, 0, wrong, "keys not reading their latest value, of %d", len(latest))
+}
+
+// A merge interrupted before it wrote its merge finished file must be
+// discarded: Open used to install its hint file anyway, over the hint file
+// of the merge before it, so keys read stale values, wrong bytes or nothing.
+func TestDB_Merge_Unfinished_NoMergeFinFile(t *testing.T) {
+	options, latest := unfinishedMerge(t, func(mergeFin string) {
+		require.NoError(t, os.Remove(mergeFin))
+	})
+	checkLatest(t, options, latest)
+}
+
+// The same, interrupted after creating the merge finished file but before
+// writing it: Open used to fail with EOF, every time.
+func TestDB_Merge_Unfinished_EmptyMergeFinFile(t *testing.T) {
+	options, latest := unfinishedMerge(t, func(mergeFin string) {
+		require.NoError(t, os.Truncate(mergeFin, 0))
+	})
+	checkLatest(t, options, latest)
 }

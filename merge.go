@@ -2,6 +2,7 @@ package rosedb
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -265,6 +266,12 @@ func loadMergeFiles(dirPath string) error {
 	if err != nil {
 		return err
 	}
+	// The merge did not finish: discard the merge directory (deferred
+	// above) and install nothing. Its hint file in particular describes
+	// merged data files that are not installed.
+	if mergeFinSegmentId == 0 {
+		return nil
+	}
 	// now we get the merge finished segment id, so all the segment id less than the merge finished segment id
 	// should be moved to the original data directory, and the original data files should be deleted.
 	for fileId := uint32(1); fileId <= mergeFinSegmentId; fileId++ {
@@ -313,6 +320,11 @@ func getMergeFinSegmentId(mergePath string) (wal.SegmentID, error) {
 	// And the first 7 bytes are chunk header.
 	mergeFinBuf := make([]byte, 4)
 	if _, err := mergeFinFile.ReadAt(mergeFinBuf, 7); err != nil {
+		// The merge finished file was created but not (fully) written,
+		// so the merge operation is not completed either.
+		if errors.Is(err, io.EOF) {
+			return 0, nil
+		}
 		return 0, err
 	}
 	mergeFinSegmentId := binary.LittleEndian.Uint32(mergeFinBuf)
