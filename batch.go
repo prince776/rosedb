@@ -508,11 +508,20 @@ func (b *Batch) Commit() error {
 		panic("chunk positions length is not equal to pending writes length")
 	}
 
-	// flush wal if necessary
-	if b.options.Sync || b.db.options.Sync {
+	// flush wal if necessary. Every write is a batch, and the WAL applies
+	// BytesPerSync only to single writes, not to WriteAll: count here.
+	needSync := b.options.Sync || b.db.options.Sync
+	if !needSync && b.db.options.BytesPerSync > 0 {
+		for _, pos := range chunkPositions {
+			b.db.bytesSinceSync += pos.ChunkSize
+		}
+		needSync = b.db.bytesSinceSync >= b.db.options.BytesPerSync
+	}
+	if needSync {
 		if err := b.db.dataFiles.Sync(); err != nil {
 			return err
 		}
+		b.db.bytesSinceSync = 0
 	}
 
 	// write to index

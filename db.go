@@ -49,6 +49,7 @@ type DB struct {
 	mu               sync.RWMutex
 	closed           bool
 	mergeRunning     uint32 // indicate if the database is merging
+	bytesSinceSync   uint32 // bytes written to the WAL since it was last synced (BytesPerSync)
 	batchPool        sync.Pool
 	recordPool       sync.Pool
 	encodeHeader     []byte
