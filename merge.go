@@ -40,6 +40,12 @@ func (db *DB) Merge(reopenAfterDone bool) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
+	// The database was closed after the merge finished: the next Open
+	// installs the merge; doing it here would change files under it.
+	if db.closed {
+		return ErrDBClosed
+	}
+
 	// close current files
 	_ = db.closeFiles()
 

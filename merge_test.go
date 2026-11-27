@@ -1,10 +1,13 @@
 package rosedb
 
 import (
+	"bytes"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rosedblabs/rosedb/v2/utils"
 	"github.com/stretchr/testify/assert"
@@ -302,4 +305,63 @@ func TestDB_Merge_Concurrent_Put(t *testing.T) {
 		return true
 	})
 	assert.Equal(t, count, db.index.Size())
+}
+
+// Close waits for a running merge; a merge that starts after Close
+// checked must not lose data. Close checked for a running merge without
+// db.mu, so a merge could start between the check and Close closing the
+// files. That merge, reading the closed log, found nothing to merge,
+// marked itself finished, and the next Open installed its empty output
+// over every data file it had rotated out: every key was lost.
+//
+// The test hooks hold each side at that point: the merge starts after
+// Close's check and before Close takes db.mu, and the merge reads the log
+// only after Close has closed it (or after a second, if Close waits).
+func TestDB_Merge_CloseBetweenMergeCheckAndLock(t *testing.T) {
+	options := DefaultOptions
+	options.DirPath = filepath.Join(t.TempDir(), "rosedb")
+	db, err := Open(options)
+	require.NoError(t, err)
+	values := make(map[int][]byte)
+	for i := 0; i < 1000; i++ {
+		values[i] = utils.RandomValue(128)
+		require.NoError(t, db.Put(utils.GetTestKey(i), values[i]))
+	}
+
+	mergeErr := make(chan error, 1)
+	mergeUnlocked, closed := make(chan struct{}), make(chan struct{})
+	// Each hook acts once: the merge's own temporary database closes too.
+	var closeOnce, mergeOnce sync.Once
+	testHookCloseBeforeLock = func() {
+		closeOnce.Do(func() {
+			go func() { mergeErr <- db.Merge(false) }()
+			<-mergeUnlocked
+		})
+	}
+	testHookMergeUnlocked = func() {
+		mergeOnce.Do(func() {
+			close(mergeUnlocked)
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+			}
+		})
+	}
+	defer func() { testHookCloseBeforeLock, testHookMergeUnlocked = nil, nil }()
+	require.NoError(t, db.Close())
+	close(closed)
+	<-mergeErr // nil, or ErrDBClosed: either way no data may be lost
+	testHookCloseBeforeLock, testHookMergeUnlocked = nil, nil
+
+	db, err = Open(options)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	lost := 0
+	for i, value := range values {
+		got, err := db.Get(utils.GetTestKey(i))
+		if err != nil || !bytes.Equal(got, value) {
+			lost++
+		}
+	}
+	assert.Equal(t, 0, lost, "keys lost, of %d", len(values))
 }

@@ -189,15 +189,19 @@ func (db *DB) Close() error {
 		db.cronScheduler.Stop()
 	}
 
-	// wait for any running merge operation to complete
-	for atomic.LoadUint32(&db.mergeRunning) == 1 {
-		time.Sleep(time.Millisecond * 100)
-	}
 	if testHookCloseBeforeLock != nil {
 		testHookCloseBeforeLock()
 	}
 
+	// wait for any running merge operation to complete. A merge sets
+	// mergeRunning under db.mu, so check it under db.mu: otherwise a merge
+	// can start between the check and closing the files.
 	db.mu.Lock()
+	for atomic.LoadUint32(&db.mergeRunning) == 1 {
+		db.mu.Unlock()
+		time.Sleep(time.Millisecond * 100)
+		db.mu.Lock()
+	}
 	defer db.mu.Unlock()
 
 	if err := db.closeFiles(); err != nil {
