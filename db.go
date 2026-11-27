@@ -695,6 +695,17 @@ func (db *DB) loadIndexFromWAL() error {
 			if err == io.EOF {
 				break
 			}
+			// A write torn by a crash leaves a partial record at the end of
+			// the log, which reads as corrupt: drop it, as a write that
+			// didn't complete, and write on after the last whole record.
+			// (An older segment was synced before the log rolled past it,
+			// so a corrupt record there is damage: Open fails.)
+			if errors.Is(err, wal.ErrInvalidCRC) && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {
+				if err := db.dataFiles.TruncateActiveSegment(reader.CurrentChunkPosition()); err != nil {
+					return err
+				}
+				break
+			}
 			return err
 		}
 		// decode and get log record

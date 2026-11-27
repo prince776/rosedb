@@ -2,9 +2,11 @@ package rosedb
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -1195,5 +1197,57 @@ func TestDB_Reopen_With_Data(t *testing.T) {
 		val, err := db2.Get(utils.GetTestKey(i))
 		assert.NoError(t, err)
 		assert.NotNil(t, val)
+	}
+}
+
+// A crash can tear the last write: only a prefix of it reaches the disk,
+// leaving a partial record at the end of the log. As for any write that
+// didn't complete, the database must open without it, keep every earlier
+// write, and carry on. Open used to fail with "invalid crc" instead, every
+// time.
+func TestDB_Open_TornLastWrite(t *testing.T) {
+	options := DefaultOptions
+	options.DirPath = filepath.Join(t.TempDir(), "rosedb")
+	db, err := Open(options)
+	require.NoError(t, err)
+	for i := 0; i < 100; i++ {
+		require.NoError(t, db.Put(utils.GetTestKey(i), utils.RandomValue(64)))
+	}
+	batch := db.NewBatch(DefaultBatchOptions) // the last write: one batch
+	for i := 100; i < 105; i++ {
+		require.NoError(t, batch.Put(utils.GetTestKey(i), utils.RandomValue(64)))
+	}
+	require.NoError(t, batch.Commit())
+	require.NoError(t, db.Close())
+
+	// Tear the last write: cut its last 20 bytes, as a crash in the
+	// middle of it leaves the file.
+	segment := filepath.Join(options.DirPath, fmt.Sprintf("%09d%s", 1, dataFileNameSuffix))
+	stat, err := os.Stat(segment)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(segment, stat.Size()-20))
+
+	db, err = Open(options)
+	require.NoError(t, err, "open after a torn last write")
+	for i := 0; i < 100; i++ {
+		_, err := db.Get(utils.GetTestKey(i))
+		require.NoError(t, err, "key %d, written before the torn write", i)
+	}
+	for i := 100; i < 105; i++ { // the torn batch: none of it
+		_, err := db.Get(utils.GetTestKey(i))
+		require.ErrorIs(t, err, ErrKeyNotFound, "key %d, in the torn batch", i)
+	}
+	require.NoError(t, db.Put([]byte("after"), []byte("the tear")))
+	require.NoError(t, db.Close())
+
+	db, err = Open(options)
+	require.NoError(t, err, "reopen after writing on")
+	defer func() { _ = db.Close() }()
+	got, err := db.Get([]byte("after"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("the tear"), got)
+	for i := 0; i < 100; i++ {
+		_, err := db.Get(utils.GetTestKey(i))
+		require.NoError(t, err, "key %d after writing on", i)
 	}
 }

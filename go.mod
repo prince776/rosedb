@@ -23,3 +23,5 @@ require (
 	github.com/robfig/cron/v3 v3.0.0
 	github.com/stretchr/testify v1.9.0
 )
+
+replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127181338-0ead85c13be0
