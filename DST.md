@@ -7,8 +7,9 @@ lock, timer, clock read, random draw and file operation goes through a
 `*dst.World`, real in production and simulated in tests, so a run is
 decided by its seed and any failure replays exactly.
 
-Status as of 2026-11-27: **design proposal (checkpoint 1), awaiting
-approval.** Nothing is built yet. Base commits: rosedb `ebb22b6` (upstream
+Status as of 2026-11-27: design approved (checkpoint 1); **phase 1 item 1
+done** (the migration, upstream tests on the real World, a no-fault smoke
+sweep: checkpoint 2). Next: item 2, the contract workload and checks. Base commits: rosedb `ebb22b6` (upstream
 main), wal `v1.3.8` (`d2a45e0`; what rosedb's go.mod pins; wal main has 2
 later commits, not read).
 
@@ -293,6 +294,50 @@ contract, not by this list.
   that reuses its buffer after Put changes the index under it (not a
   documented promise either way: a contract question).
 
-## 10. Open decisions
+## 10. Decisions (Prince, 2026-11-27)
 
-See the checkpoint 1 report; decisions will be recorded here.
+1. With `Sync` false, power loss loses a prefix of recent writes, never a
+   later write without an earlier one (D2 as written).
+2. `BytesPerSync` is a promise (D4): check it, classify the result.
+3. Build on go-dst-kit's `adopt/rosedb`, each with a law and a test that
+   fails by hand: `Faults.Kill` (a process crash keeping the page cache,
+   a class separate from `Crash` so raft's seeds don't change), advisory
+   file locks, and dstmigrate's `os` file I/O (generic: raft's snapshots
+   reuse it).
+4. Later: out-of-order write-back, then EIO and ENOSPC, the latter
+   designed with the raft coordinator before building.
+5. Reusing a key buffer after Put is outside the sweeps: an API hazard,
+   written up separately.
+6. Push the forks' `dst` branches (rosedb, wal), not go-dst-kit.
+7. Don't move to guided exploration.
+
+## 11. Phase 1 item 1: the migration, as built
+
+- **wal** (`prince776/wal`, `dst`, from v1.3.8): `Options.World`; with
+  none, the real World rooted at DirPath's parent (rooted at the volume,
+  os.Root refuses absolute symlinks such as macOS's `/var`). `os` calls
+  go to the World's FS, locks are `dst`'s. `.dstmigrate/run.sh` reruns
+  dstmigrate and `manual.py` from v1.3.8 and reproduces the tree.
+  Upstream tests pass on the real World (45s).
+- **rosedb** (`dst`, from ebb22b6): as section 6. The lock file is
+  gofrs/flock on the real World and none in a given World until item 4.
+  `Watch()` returns `dst.Chan` (`.Raw()` in production). `index` and the
+  root package are `//dst:simulated`; dstlint reports nothing in package
+  code. Upstream tests pass on the real World (72s; 70s before). The
+  migration reruns from ebb22b6 and reproduces the tree. go.mod points
+  wal at the fork; a `go.work` (not committed) points at local checkouts.
+- **Smoke sweep** (`TestDSTSmoke`, `dst_smoke_test.go`): one writer,
+  two readers, merges with and without reopen, clean reopens, batches
+  committed or rolled back, values up to 70KB (across wal's 32KB
+  blocks), 256KB segments; no faults. 1,000 seeds pass (20 run twice for
+  determinism): 1h23m simulated in 2m17s, 115M steps. The only failures
+  while writing it were the workload's (a batch larger than a segment,
+  which wal refuses before writing).
+
+go-dst-kit findings (branch `adopt/rosedb`):
+
+| Finding | Fix |
+|---|---|
+| dstmigrate didn't rewrite `os` file I/O | rewrites `os`/`ioutil` calls and `*os.File`; reports what has no World equivalent; test fails when the rewrite is disabled |
+| The real World's files reported `Name()` as the root's path joined to the name, so `Remove(f.Name())` failed on the real World but worked in simulation | Name is the name as opened; FS contract check `fs/name-as-opened` (failed on the real World before the fix) |
+| Strict identity checks read goroutine IDs through `runtime.Stack` (2µs, under the runtime's global print lock): a determinism-checked seed cost about 35x a plain one, and 92% of CPU was `runtime.Stack` | identity from the g pointer (assembly on amd64 and arm64, 2-4ns), law `[goid-identifies]` tested both ways; 40 all-strict seeds 177s -> 8s |
