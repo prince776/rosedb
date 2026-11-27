@@ -98,6 +98,9 @@ func (db *DB) doMerge() error {
 	// and the new active segment file will be used for the subsequent writes.
 	// Our Merge operation will only read from the older segment files.
 	db.mu.Unlock()
+	if testHookMergeUnlocked != nil {
+		testHookMergeUnlocked()
+	}
 
 	// open a merge db to write the data to the new data file.
 	// delete the merge directory if it exists and create a new one.

@@ -193,6 +193,9 @@ func (db *DB) Close() error {
 	for atomic.LoadUint32(&db.mergeRunning) == 1 {
 		time.Sleep(time.Millisecond * 100)
 	}
+	if testHookCloseBeforeLock != nil {
+		testHookCloseBeforeLock()
+	}
 
 	db.mu.Lock()
 	defer db.mu.Unlock()
