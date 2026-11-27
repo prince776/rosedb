@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
-	"time"
 
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/rosedblabs/rosedb/v2/index"
 	"github.com/rosedblabs/wal"
 	"github.com/valyala/bytebufferpool"
@@ -44,7 +44,7 @@ func (db *DB) Merge(reopenAfterDone bool) error {
 	_ = db.closeFiles()
 
 	// replace original file
-	err := loadMergeFiles(db.options.DirPath)
+	err := loadMergeFiles(db.w.FS(), db.dir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (db *DB) doMerge() error {
 	}()
 
 	buf := bytebufferpool.Get()
-	now := time.Now().UnixNano()
+	now := db.w.Now().UnixNano()
 	defer bytebufferpool.Put(buf)
 
 	// iterate all the data files, and write the valid data to the new data file.
@@ -173,9 +173,9 @@ func (db *DB) doMerge() error {
 }
 
 func (db *DB) openMergeDB() (*DB, error) {
-	mergePath := mergeDirPath(db.options.DirPath)
+	mergePath := mergeDirPath(db.dir)
 	// delete the merge directory if it exists
-	if err := os.RemoveAll(mergePath); err != nil {
+	if err := db.w.FS().RemoveAll(mergePath); err != nil {
 		return nil, err
 	}
 	options := db.options
@@ -183,6 +183,7 @@ func (db *DB) openMergeDB() (*DB, error) {
 	// because we can sync the data file manually after the merge operation is completed.
 	options.Sync, options.BytesPerSync = false, 0
 	options.DirPath = mergePath
+	options.World = db.w
 	mergeDB, err := Open(options)
 	if err != nil {
 		return nil, err
@@ -196,6 +197,7 @@ func (db *DB) openMergeDB() (*DB, error) {
 		SegmentFileExt: hintFileNameSuffix,
 		Sync:           false,
 		BytesPerSync:   0,
+		World:          db.w,
 	})
 	if err != nil {
 		return nil, err
@@ -212,9 +214,10 @@ func mergeDirPath(dirPath string) string {
 
 func (db *DB) openMergeFinishedFile() (*wal.WAL, error) {
 	return wal.Open(wal.Options{
-		DirPath:        db.options.DirPath,
+		DirPath:        db.dir,
 		SegmentSize:    GB,
 		SegmentFileExt: mergeFinNameSuffix,
+		World:          db.w,
 		Sync:           false,
 		BytesPerSync:   0,
 	})
@@ -228,10 +231,10 @@ func positionEquals(a, b *wal.ChunkPosition) bool {
 
 // loadMergeFiles loads all the merge files, and copy the data to the original data directory.
 // If there is no merge files, or the merge operation is not completed, it will return nil.
-func loadMergeFiles(dirPath string) error {
+func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	// check if there is a merge directory
 	mergeDirPath := mergeDirPath(dirPath)
-	if _, err := os.Stat(mergeDirPath); err != nil {
+	if _, err := fsys.Stat(mergeDirPath); err != nil {
 		// does not exist, just return.
 		if os.IsNotExist(err) {
 			return nil
@@ -241,12 +244,12 @@ func loadMergeFiles(dirPath string) error {
 
 	// remove the merge directory at last
 	defer func() {
-		_ = os.RemoveAll(mergeDirPath)
+		_ = fsys.RemoveAll(mergeDirPath)
 	}()
 
 	copyFile := func(suffix string, fileId uint32, force bool) {
 		srcFile := wal.SegmentFileName(mergeDirPath, suffix, fileId)
-		stat, err := os.Stat(srcFile)
+		stat, err := fsys.Stat(srcFile)
 		if os.IsNotExist(err) {
 			return
 		}
@@ -257,11 +260,11 @@ func loadMergeFiles(dirPath string) error {
 			return
 		}
 		destFile := wal.SegmentFileName(dirPath, suffix, fileId)
-		_ = os.Rename(srcFile, destFile)
+		_ = fsys.Rename(srcFile, destFile)
 	}
 
 	// get the merge finished segment id
-	mergeFinSegmentId, err := getMergeFinSegmentId(mergeDirPath)
+	mergeFinSegmentId, err := getMergeFinSegmentId(fsys, mergeDirPath)
 	if err != nil {
 		return err
 	}
@@ -279,8 +282,8 @@ func loadMergeFiles(dirPath string) error {
 		// }
 
 		// remove the original data file
-		if _, err = os.Stat(destFile); err == nil {
-			if err = os.Remove(destFile); err != nil {
+		if _, err = fsys.Stat(destFile); err == nil {
+			if err = fsys.Remove(destFile); err != nil {
 				return err
 			}
 		}
@@ -297,9 +300,9 @@ func loadMergeFiles(dirPath string) error {
 	return nil
 }
 
-func getMergeFinSegmentId(mergePath string) (wal.SegmentID, error) {
+func getMergeFinSegmentId(fsys dst.FS, mergePath string) (wal.SegmentID, error) {
 	// check if the merge operation is completed
-	mergeFinFile, err := os.Open(wal.SegmentFileName(mergePath, mergeFinNameSuffix, 1))
+	mergeFinFile, err := dst.Open(fsys, wal.SegmentFileName(mergePath, mergeFinNameSuffix, 1))
 	if err != nil {
 		// if the merge finished file does not exist, it means that the merge operation is not completed.
 		// so we should remove the merge directory and return nil.
@@ -321,10 +324,11 @@ func getMergeFinSegmentId(mergePath string) (wal.SegmentID, error) {
 
 func (db *DB) loadIndexFromHintFile() error {
 	hintFile, err := wal.Open(wal.Options{
-		DirPath: db.options.DirPath,
+		DirPath: db.dir,
 		// we don't need to rotate the hint file, just write all data to the same file.
 		SegmentSize:    math.MaxInt64,
 		SegmentFileExt: hintFileNameSuffix,
+		World:          db.w,
 	})
 	if err != nil {
 		return err

@@ -1,8 +1,10 @@
 package rosedb
 
 import (
-	"sync"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/realworld"
 )
 
 type WatchActionType = byte
@@ -28,17 +30,23 @@ type Event struct {
 // even if event hasn't been read yet.
 type Watcher struct {
 	queue eventQueue
-	mu    sync.Mutex
-	done  chan struct{}
+	mu    dst.Mutex
+	done  dst.Chan[struct{}]
+	w     *dst.World
 }
 
 func NewWatcher(capacity uint64) *Watcher {
+	return newWatcher(realworld.New(realworld.Options{}), capacity)
+}
+
+func newWatcher(w *dst.World, capacity uint64) *Watcher {
 	return &Watcher{
+		w: w,
 		queue: eventQueue{
 			Events:   make([]*Event, capacity),
 			Capacity: capacity,
 		},
-		done: make(chan struct{}),
+		done: dst.MakeChan[struct{}](w, 0),
 	}
 }
 
@@ -63,21 +71,40 @@ func (w *Watcher) getEvent() *Event {
 
 // sendEvent send events to DB's watch.
 // It will return when the watcher is closed.
-func (w *Watcher) sendEvent(c chan *Event) {
+func (w *Watcher) sendEvent(c dst.Chan[*Event]) {
 	for {
-		select {
-		case <-w.done:
-			return
-		default:
-			event := w.getEvent()
-			if event == nil {
-				time.Sleep(100 * time.Millisecond)
-				continue
-			}
-			select {
-			case c <- event:
-			case <-w.done:
+		{
+			var sel1 int
+			dst.Select(w.w,
+				dst.OnRecv(w.done, func(_ struct{}, _ bool) { sel1 = 1 }),
+				dst.Default(func() { sel1 = 2 }),
+			)
+			switch sel1 {
+			case 1:
 				return
+			case 2:
+				event := w.getEvent()
+				if event == nil {
+					w.w.Sleep(100 * time.Millisecond)
+
+					continue
+				}
+				{
+					var sel2 int
+					dst.Select(w.w,
+						dst.OnSend(c, event, func() { sel2 = 1 }),
+						dst.OnRecv(w.done, func(_ struct{}, _ bool) { sel2 = 2 }),
+					)
+					switch sel2 {
+					case 1:
+					case 2:
+						return
+					default:
+						panic("dstmigrate: no select case ran")
+					}
+				}
+			default:
+				panic("dstmigrate: no select case ran")
 			}
 		}
 	}
@@ -85,7 +112,7 @@ func (w *Watcher) sendEvent(c chan *Event) {
 
 // Close stops the watcher goroutine.
 func (w *Watcher) Close() {
-	close(w.done)
+	w.done.Close()
 }
 
 type eventQueue struct {

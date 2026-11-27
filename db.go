@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/snowflake"
-	"github.com/gofrs/flock"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/robfig/cron/v3"
 	"github.com/rosedblabs/rosedb/v2/index"
 	"github.com/rosedblabs/rosedb/v2/utils"
@@ -45,17 +44,19 @@ type DB struct {
 	hintFile         *wal.WAL // hint file is used to store the key and the position for fast startup.
 	index            index.Indexer
 	options          Options
-	fileLock         *flock.Flock
-	mu               sync.RWMutex
+	fileLock         dirLock
+	mu               dst.RWMutex
 	closed           bool
 	mergeRunning     uint32 // indicate if the database is merging
 	batchPool        sync.Pool
 	recordPool       sync.Pool
 	encodeHeader     []byte
-	watchCh          chan *Event // user consume channel for watch events
+	watchCh          dst.Chan[*Event] // user consume channel for watch events
 	watcher          *Watcher
 	expiredCursorKey []byte     // the location to which DeleteExpiredKeys executes.
 	cronScheduler    *cron.Cron // cron scheduler for auto merge task
+	w                *dst.World // the World the database runs in
+	dir              string     // DirPath, relative to the World's filesystem
 }
 
 // Stat represents the statistics of the database.
@@ -79,17 +80,20 @@ func Open(options Options) (*DB, error) {
 	if err := checkOptions(options); err != nil {
 		return nil, err
 	}
+	w, dir, realDir, err := worldFor(options)
+	if err != nil {
+		return nil, err
+	}
 
 	// create data directory if not exist
-	if _, err := os.Stat(options.DirPath); err != nil {
-		if err := os.MkdirAll(options.DirPath, os.ModePerm); err != nil {
+	if _, err := w.FS().Stat(dir); err != nil {
+		if err := w.FS().MkdirAll(dir, os.ModePerm); err != nil {
 			return nil, err
 		}
 	}
 
 	// create file lock, prevent multiple processes from using the same database directory
-	fileLock := flock.New(filepath.Join(options.DirPath, fileLockName))
-	hold, err := fileLock.TryLock()
+	fileLock, hold, err := lockDir(w, dir, realDir)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +102,7 @@ func Open(options Options) (*DB, error) {
 	}
 
 	// load merge files if exists
-	if err = loadMergeFiles(options.DirPath); err != nil {
+	if err = loadMergeFiles(w.FS(), dir); err != nil {
 		return nil, err
 	}
 
@@ -110,6 +114,8 @@ func Open(options Options) (*DB, error) {
 		batchPool:    sync.Pool{New: newBatch},
 		recordPool:   sync.Pool{New: newRecord},
 		encodeHeader: make([]byte, maxLogRecordHeaderSize),
+		w:            w,
+		dir:          dir,
 	}
 
 	// open data files
@@ -124,10 +130,14 @@ func Open(options Options) (*DB, error) {
 
 	// enable watch
 	if options.WatchQueueSize > 0 {
-		db.watchCh = make(chan *Event, 100)
-		db.watcher = NewWatcher(options.WatchQueueSize)
+		db.watchCh = dst.MakeChan[*Event](w, 100)
+		db.watcher = newWatcher(w, options.WatchQueueSize)
 		// run a goroutine to synchronize event information
-		go db.watcher.sendEvent(db.watchCh)
+		{
+			goArg1 := db.watcher
+			goArg2 := db.watchCh
+			w.Go(func() { goArg1.sendEvent(goArg2) })
+		}
 	}
 
 	// enable auto merge task
@@ -156,9 +166,10 @@ func Open(options Options) (*DB, error) {
 func (db *DB) openWalFiles() (*wal.WAL, error) {
 	// open data files from WAL
 	walFiles, err := wal.Open(wal.Options{
-		DirPath:        db.options.DirPath,
+		DirPath:        db.dir,
 		SegmentSize:    db.options.SegmentSize,
 		SegmentFileExt: dataFileNameSuffix,
+		World:          db.w,
 		Sync:           db.options.Sync,
 		BytesPerSync:   db.options.BytesPerSync,
 	})
@@ -191,7 +202,7 @@ func (db *DB) Close() error {
 
 	// wait for any running merge operation to complete
 	for atomic.LoadUint32(&db.mergeRunning) == 1 {
-		time.Sleep(time.Millisecond * 100)
+		db.w.Sleep(time.Millisecond * 100)
 	}
 
 	db.mu.Lock()
@@ -209,7 +220,7 @@ func (db *DB) Close() error {
 	// close watcher first, then close watch channel
 	if db.options.WatchQueueSize > 0 {
 		db.watcher.Close()
-		close(db.watchCh)
+		db.watchCh.Close()
 	}
 
 	db.closed = true
@@ -244,7 +255,7 @@ func (db *DB) Stat() *Stat {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
-	diskSize, err := utils.DirSize(db.options.DirPath)
+	diskSize, err := utils.DirSize(db.w.FS(), db.dir)
 	if err != nil {
 		panic(fmt.Sprintf("rosedb: get database directory size error: %v", err))
 	}
@@ -392,9 +403,9 @@ func (db *DB) Persist(key []byte) error {
 	return batch.Commit()
 }
 
-func (db *DB) Watch() (<-chan *Event, error) {
+func (db *DB) Watch() (dst.Chan[*Event], error) {
 	if db.options.WatchQueueSize <= 0 {
-		return nil, ErrWatchDisabled
+		return (dst.Chan[*Event]{}), ErrWatchDisabled
 	}
 	return db.watchCh, nil
 }
@@ -643,7 +654,7 @@ func (db *DB) DescendKeysRange(startKey, endKey, pattern []byte, filterExpired b
 
 func (db *DB) checkValue(chunk []byte) []byte {
 	record := decodeLogRecord(chunk)
-	now := time.Now().UnixNano()
+	now := db.w.Now().UnixNano()
 	if record.Type != LogRecordDeleted && !record.IsExpired(now) {
 		return record.Value
 	}
@@ -672,12 +683,12 @@ func checkOptions(options Options) error {
 // It will iterate over all the WAL files and read data
 // from them to rebuild the index.
 func (db *DB) loadIndexFromWAL() error {
-	mergeFinSegmentId, err := getMergeFinSegmentId(db.options.DirPath)
+	mergeFinSegmentId, err := getMergeFinSegmentId(db.w.FS(), db.dir)
 	if err != nil {
 		return err
 	}
 	indexRecords := make(map[uint64][]*IndexRecord)
-	now := time.Now().UnixNano()
+	now := db.w.Now().UnixNano()
 	// get a reader for WAL
 	reader := db.dataFiles.NewReader()
 	db.dataFiles.SetIsStartupTraversal(true)
@@ -746,13 +757,13 @@ func (db *DB) loadIndexFromWAL() error {
 // to prevent the DB from being unavailable for a long time.
 func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
 	// set timeout
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := dst.WithTimeout(db.w, context.Background(), timeout)
 	defer cancel()
 	// use channel to pass error safely without race condition
-	errCh := make(chan error, 1)
+	errCh := dst.MakeChan[error](db.w, 1)
 
-	now := time.Now().UnixNano()
-	go func() {
+	now := db.w.Now().UnixNano()
+	db.w.Go(func() {
 		db.mu.Lock()
 		defer db.mu.Unlock()
 		for {
@@ -769,7 +780,7 @@ func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
 			// If keys in the db.index has been traversed, len(positions) will be 0.
 			if len(positions) == 0 {
 				db.expiredCursorKey = nil
-				errCh <- nil
+				errCh.Send(nil)
 				return
 			}
 
@@ -777,7 +788,7 @@ func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
 			for _, pos := range positions {
 				chunk, err := db.dataFiles.Read(pos)
 				if err != nil {
-					errCh <- err
+					errCh.Send(err)
 					return
 				}
 				record := decodeLogRecord(chunk)
@@ -787,14 +798,25 @@ func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
 				db.expiredCursorKey = record.Key
 			}
 		}
-	}()
+	})
 
-	select {
-	case <-ctx.Done():
-		// Timeout occurred, return nil as this is expected behavior.
-		// The goroutine will continue running in background until completion.
-		return nil
-	case err := <-errCh:
-		return err
+	{
+		var sel1 int
+		var sel1v2 error
+		dst.Select(db.w,
+			dst.OnDone(ctx, func() { sel1 = 1 }),
+			dst.OnRecv(errCh, func(v error, _ bool) { sel1 = 2; sel1v2 = v }),
+		)
+		switch sel1 {
+		case 1:
+			// Timeout occurred, return nil as this is expected behavior.
+			// The goroutine will continue running in background until completion.
+			return nil
+		case 2:
+			err := sel1v2
+			return err
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 }

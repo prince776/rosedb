@@ -2,11 +2,9 @@ package rosedb
 
 import (
 	"bytes"
-	"fmt"
-	"sync"
 	"time"
 
-	"github.com/bwmarrin/snowflake"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/rosedblabs/rosedb/v2/utils"
 	"github.com/valyala/bytebufferpool"
 )
@@ -38,10 +36,10 @@ type Batch struct {
 	pendingWrites    []*LogRecord     // save the data to be written
 	pendingWritesMap map[uint64][]int // map record hash key to index, fast lookup to pendingWrites
 	options          BatchOptions
-	mu               sync.RWMutex
+	mu               dst.RWMutex
 	committed        bool // whether the batch has been committed
 	rollbacked       bool // whether the batch has been rollbacked
-	batchId          *snowflake.Node
+	batchId          *batchIDGen
 	buffers          []*bytebufferpool.ByteBuffer
 }
 
@@ -54,24 +52,16 @@ func (db *DB) NewBatch(options BatchOptions) *Batch {
 		rollbacked: false,
 	}
 	if !options.ReadOnly {
-		node, err := snowflake.NewNode(1)
-		if err != nil {
-			panic(fmt.Sprintf("snowflake.NewNode(1) failed: %v", err))
-		}
-		batch.batchId = node
+		batch.batchId = newBatchIDGen(1)
 	}
 	batch.lock()
 	return batch
 }
 
 func newBatch() any {
-	node, err := snowflake.NewNode(1)
-	if err != nil {
-		panic(fmt.Sprintf("snowflake.NewNode(1) failed: %v", err))
-	}
 	return &Batch{
 		options: DefaultBatchOptions,
-		batchId: node,
+		batchId: newBatchIDGen(1),
 	}
 }
 
@@ -167,7 +157,7 @@ func (b *Batch) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	}
 
 	record.Key, record.Value = key, value
-	record.Type, record.Expire = LogRecordNormal, time.Now().Add(ttl).UnixNano()
+	record.Type, record.Expire = LogRecordNormal, b.db.w.Now().Add(ttl).UnixNano()
 	b.mu.Unlock()
 
 	return nil
@@ -182,7 +172,7 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 		return nil, ErrDBClosed
 	}
 
-	now := time.Now().UnixNano()
+	now := b.db.w.Now().UnixNano()
 	// get from pendingWrites
 	b.mu.RLock()
 	record := b.lookupPendingWrites(key)
@@ -261,7 +251,7 @@ func (b *Batch) Exist(key []byte) (bool, error) {
 		return false, ErrDBClosed
 	}
 
-	now := time.Now().UnixNano()
+	now := b.db.w.Now().UnixNano()
 	// check if the key exists in pendingWrites
 	b.mu.RLock()
 	record := b.lookupPendingWrites(key)
@@ -311,10 +301,10 @@ func (b *Batch) Expire(key []byte, ttl time.Duration) error {
 	// if the key exists in pendingWrites, update the expiry time directly
 	if record != nil {
 		// return key not found if the record is deleted or expired
-		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+		if record.Type == LogRecordDeleted || record.IsExpired(b.db.w.Now().UnixNano()) {
 			return ErrKeyNotFound
 		}
-		record.Expire = time.Now().Add(ttl).UnixNano()
+		record.Expire = b.db.w.Now().Add(ttl).UnixNano()
 		return nil
 	}
 	// if the key does not exist in pendingWrites, get the value from wal
@@ -327,7 +317,7 @@ func (b *Batch) Expire(key []byte, ttl time.Duration) error {
 		return err
 	}
 
-	now := time.Now()
+	now := b.db.w.Now()
 	record = decodeLogRecord(chunk)
 	// if the record is deleted or expired, we can assume that the key does not exist,
 	// and delete the key from the index
@@ -352,7 +342,7 @@ func (b *Batch) TTL(key []byte) (time.Duration, error) {
 		return -1, ErrDBClosed
 	}
 
-	now := time.Now()
+	now := b.db.w.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -415,7 +405,7 @@ func (b *Batch) Persist(key []byte) error {
 	// if the key exists in pendingWrites, update the expiry time directly
 	record := b.lookupPendingWrites(key)
 	if record != nil {
-		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+		if record.Type == LogRecordDeleted || record.IsExpired(b.db.w.Now().UnixNano()) {
 			return ErrKeyNotFound
 		}
 		record.Expire = 0
@@ -433,7 +423,7 @@ func (b *Batch) Persist(key []byte) error {
 	}
 
 	record = decodeLogRecord(chunk)
-	now := time.Now().UnixNano()
+	now := b.db.w.Now().UnixNano()
 	// check if the record is deleted or expired
 	if record.Type == LogRecordDeleted || record.IsExpired(now) {
 		b.db.index.Delete(record.Key)
@@ -478,8 +468,8 @@ func (b *Batch) Commit() error {
 		return ErrBatchRollbacked
 	}
 
-	batchId := b.batchId.Generate()
-	now := time.Now().UnixNano()
+	batchId := b.batchId.Generate(b.db.w)
+	now := b.db.w.Now().UnixNano()
 	// write to wal buffer
 	for _, record := range b.pendingWrites {
 		buf := bytebufferpool.Get()

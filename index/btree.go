@@ -2,9 +2,9 @@ package index
 
 import (
 	"bytes"
-	"sync"
 
 	"github.com/google/btree"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/rosedblabs/wal"
 )
 
@@ -12,7 +12,7 @@ import (
 // It is a wrapper around the google/btree package: github.com/google/btree
 type MemoryBTree struct {
 	tree *btree.BTree
-	lock *sync.RWMutex
+	lock *dst.RWMutex
 }
 
 type item struct {
@@ -23,7 +23,7 @@ type item struct {
 func newBTree() *MemoryBTree {
 	return &MemoryBTree{
 		tree: btree.New(32),
-		lock: new(sync.RWMutex),
+		lock: new(dst.RWMutex),
 	}
 }
 

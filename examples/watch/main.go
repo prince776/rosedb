@@ -33,7 +33,8 @@ func main() {
 
 	// run a new goroutine to handle db event.
 	go func() {
-		eventCh, err := db.Watch()
+		watchCh, err := db.Watch()
+		eventCh := watchCh.Raw()
 		if err != nil {
 			return
 		}

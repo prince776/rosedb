@@ -1,21 +1,31 @@
 package utils
 
 import (
-	"io/fs"
-	"path/filepath"
+	"path"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
-// DirSize get directory size
-func DirSize(dirPath string) (int64, error) {
+// DirSize returns the total size of the files under dirPath.
+func DirSize(fsys dst.FS, dirPath string) (int64, error) {
+	info, err := fsys.Stat(dirPath)
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() {
+		return info.Size(), nil
+	}
+	entries, err := fsys.ReadDir(dirPath)
+	if err != nil {
+		return 0, err
+	}
 	var size int64
-	err := filepath.Walk(dirPath, func(path string, info fs.FileInfo, err error) error {
+	for _, e := range entries {
+		n, err := DirSize(fsys, path.Join(dirPath, e.Name()))
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if !info.IsDir() {
-			size += info.Size()
-		}
-		return nil
-	})
-	return size, err
+		size += n
+	}
+	return size, nil
 }

@@ -75,7 +75,8 @@ func TestWatch_Put_Watch(t *testing.T) {
 	assert.NoError(t, err)
 	defer destroyDB(db)
 
-	w, err := db.Watch()
+	wc, err := db.Watch()
+	w := wc.Raw()
 	assert.NoError(t, err)
 	for i := 0; i < 50; i++ {
 		key := utils.GetTestKey(rand.Int())
@@ -96,7 +97,8 @@ func TestWatch_Put_Delete_Watch(t *testing.T) {
 	assert.NoError(t, err)
 	defer destroyDB(db)
 
-	w, err := db.Watch()
+	wc, err := db.Watch()
+	w := wc.Raw()
 	assert.NoError(t, err)
 
 	key := utils.GetTestKey(rand.Int())
@@ -125,7 +127,8 @@ func TestWatch_Batch_Put_Watch(t *testing.T) {
 	require.NoError(t, err)
 	defer destroyDB(db)
 
-	w, err := db.Watch()
+	wc, err := db.Watch()
+	w := wc.Raw()
 	require.NoError(t, err)
 
 	times := 100

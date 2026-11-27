@@ -3,7 +3,6 @@ package rosedb
 import (
 	"bytes"
 	"log"
-	"time"
 
 	"github.com/rosedblabs/rosedb/v2/index"
 )
@@ -139,7 +138,7 @@ func (it *Iterator) skipToNext() {
 
 		// Skip if record is deleted or expired
 		record := decodeLogRecord(chunk)
-		now := time.Now().UnixNano()
+		now := it.db.w.Now().UnixNano()
 		if record.Type == LogRecordDeleted || record.IsExpired(now) {
 			it.indexIter.Next()
 			continue

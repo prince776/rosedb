@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // Options specifies the options for opening a database.
@@ -43,6 +45,13 @@ type Options struct {
 	// do not set this shecule too frequently, it will affect the performance.
 	// refer to https://en.wikipedia.org/wiki/Cron
 	AutoMergeCronExpr string
+
+	// World is the World the database runs in: its files, goroutines,
+	// locks and clock. Nil is the real World, and DirPath an ordinary
+	// path. With a World, DirPath is relative to the root of its
+	// filesystem, and AutoMergeCronExpr must be empty (cron runs on its
+	// own goroutines and the wall clock).
+	World *dst.World
 }
 
 // BatchOptions specifies the options for creating a batch.
@@ -96,7 +105,7 @@ var DefaultIteratorOptions = IteratorOptions{
 	ContinueOnError: false,
 }
 
-var nameRand = rand.NewSource(time.Now().UnixNano())
+var nameRand = rand.NewSource(time.Now().UnixNano()) //dst:ok a default directory name, not simulated
 
 func tempDBDir() string {
 	return filepath.Join(os.TempDir(), "rosedb-temp"+strconv.Itoa(int(nameRand.Int63())))
