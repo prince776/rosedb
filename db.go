@@ -696,6 +696,9 @@ func (db *DB) loadIndexFromWAL() error {
 		// if the current segment id is less than the mergeFinSegmentId,
 		// we can skip this segment because it has been merged,
 		// and we can load index from the hint file directly.
+		if bug("reopen-skips-active-segment") && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {
+			break
+		}
 		if reader.CurrentSegmentId() <= mergeFinSegmentId {
 			reader.SkipCurrentSegment()
 			continue
@@ -704,6 +707,15 @@ func (db *DB) loadIndexFromWAL() error {
 		chunk, position, err := reader.Next()
 		if err != nil {
 			if err == io.EOF {
+				break
+			}
+			if fix("truncate-torn-tail") && errors.Is(err, wal.ErrInvalidCRC) && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {
+				// A write torn by a crash, at the end of the log: drop it and
+				// write on from the last whole chunk. (In an older segment,
+				// synced when it rolled, a bad chunk is damage: Open fails.)
+				if terr := db.dataFiles.TruncateActiveSegment(reader.CurrentChunkPosition()); terr != nil {
+					return terr
+				}
 				break
 			}
 			return err
@@ -737,6 +749,15 @@ func (db *DB) loadIndexFromWAL() error {
 			// expired records should not be indexed
 			if record.IsExpired(now) {
 				db.index.Delete(record.Key)
+				continue
+			}
+			if bug("index-without-batch-end") {
+				// apply it now, without waiting for its batch's end record
+				if record.Type == LogRecordNormal {
+					db.index.Put(record.Key, position)
+				} else {
+					db.index.Delete(record.Key)
+				}
 				continue
 			}
 			// put the record into the temporary indexRecords

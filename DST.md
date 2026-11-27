@@ -374,3 +374,99 @@ power loss can remove the file, and with it every synced write it holds.
   show it. How often real filesystems lose the entry varies; LevelDB and
   RocksDB fsync the directory after creating files for this reason.
 - Replay: `go test -tags dstbugs -run TestNewSegmentDirSync -v .`
+
+### 12.2 Merge output is never fsynced, then installed over synced data (rosedb bug, R1, D1, M2)
+
+`Merge` writes the merged data, the hint file and the merge-finished
+marker with `Sync` off and never fsyncs them (wal's `Close` doesn't
+sync). The next reopen (`Merge(true)`, or the next Open) removes the
+original segments, all synced, and renames the merge output into place.
+A power loss then keeps the renames but loses the output's data.
+
+- Found by: `TestDSTContract` with finding 1's fix on (dstbugs build),
+  seeds 1, 3 and 5, at the final power loss after the quiet run's
+  `Merge(true)` and `DB.Sync`. Seed 5: before the power loss
+  `MERGEFIN` 11 bytes, `HINT` 273, merged `SEG1` 185,942; after it
+  `MERGEFIN` 0, `HINT` 139, `SEG1` 33,021. Open fails (`EOF`: reading the
+  empty merge-finished marker); were it to open, synced data would be
+  gone.
+- Minimal: `TestMergeOutputDurable` (dstbugs): synced puts, `Merge(true)`,
+  `DB.Sync`, power loss. With finding 1 fixed, upstream fails 19 of 40
+  seeds (Open: `EOF`); with the candidate fix (`merge-sync`: sync the
+  merge output and the marker before it counts as finished, and the data
+  directory after installing it) none.
+- Classification: rosedb bug. It needs harsh write-back as well (the
+  renames survive, the data doesn't), and the same filesystem caveat as
+  12.1 applies, more weakly: ext4 `data=ordered` without `auto_da_alloc`
+  on a rename over a removed file can do the same.
+
+### 12.3 A torn write at the end of the log makes Open fail (rosedb bug, R1)
+
+Recovery reads the WAL to its end and fails on the first chunk whose CRC
+doesn't match. A power loss that tears the last (unsynced) write leaves
+exactly that, so Open returns `invalid crc` instead of dropping the
+partial record, as the README promises ("The only items that may be
+lost are partially written records at the tail").
+
+- Found by: `TestDSTCrashesFixed` (findings 1 and 2 fixed), 3 of 200
+  seeds (2, 6, 7). Seed 2: power loss inside a write, `torn=true`; at
+  restart Open fails with `invalid crc, the data may be corrupted`.
+- Minimal: `TestTornTailOpens` (dstbugs): `Sync` off, 40 puts, `DB.Sync`
+  after 10, power loss. Upstream fails 19 of 100 seeds (37 tore a write;
+  a tear on a chunk boundary, or inside a multi-block record, reads as
+  the end of the log and passes); with the candidate fix
+  (`truncate-torn-tail`: a chunk running past the end of the file reads
+  as a CRC error, and recovery truncates the active segment there) none,
+  and what survives is a prefix holding every synced put.
+- From reading, not yet seen: a tear inside a chunk's 7-byte header makes
+  the reader use stale buffer bytes as the length and can slice past the
+  32KB block (a panic in Open, not an error). The fix covers it.
+- Classification: rosedb (wal) bug.
+
+### Candidate fixes so far
+
+All behind `DSTFIX` in the dstbugs build (`knownFixes` in
+`dst_bugs_test.go`); the default build is upstream's behaviour.
+
+| Fix | Where | What |
+|---|---|---|
+| `segment-dir-sync` | wal `openSegmentFile` | fsync the directory when a segment is created |
+| `merge-sync` | rosedb `doMerge`, `loadMergeFiles` | sync the merge output and marker before it counts as finished; sync the data directory after installing it |
+| `truncate-torn-tail` | wal `readInternal`, rosedb `loadIndexFromWAL` | a chunk past the end of the file is a CRC error; in the active segment, recovery truncates there |
+
+### Test layout (Prince's convention from raft)
+
+- Default build: `TestDSTSmoke`, `TestDSTContract` (no faults, no final
+  power loss: findings 1 and 2 break that). Green.
+- dstbugs build: one dedicated test per finding, failing on upstream and
+  passing with its fix (`TestNewSegmentDirSync`, `TestMergeOutputDurable`,
+  `TestTornTailOpens`); the full sweeps with every known fix on
+  (`TestDSTContractFixed`, `TestDSTCrashesFixed`); and
+  `TestDSTChecksCatchBugs`, each check against the bug planted for it.
+
+## 13. API hazards (outside the sweeps)
+
+### 13.1 The index keeps the caller's key slice
+
+`Batch.Put` stores the caller's `key` slice in the record, and `Commit`
+puts that same slice into the in-memory index (`index.Put(record.Key,
+...)`); watch events carry it too. Nothing copies it. A caller that
+reuses its key buffer after `Put` returns (a loop formatting keys into
+one `[]byte`, a pooled buffer) changes the key under the index: the
+written key reads as not found, and the buffer's new contents, never
+written, read the old value. The B-tree's order can break too (a key
+changed in place no longer sorts where it sits), which can misplace
+later inserts and lookups.
+
+`TestKeyBufferAliasing` (`dst_hazard_test.go`, real World) shows it:
+after `Put("key-a")` and overwriting the buffer with `"key-b"`, `Get("key-a")`
+is not found and `Get("key-b")` returns key-a's value.
+
+rosedb's docs say nothing either way. Go's convention for `[]byte`
+arguments (`io.Writer`: "must not retain p") would make it rosedb's to
+copy; Badger documents the opposite (don't modify until the transaction
+commits) and bbolt says keys must stay valid for the transaction's life.
+Prince's decision: outside the sweeps (the workload never reuses a
+buffer). The values are retained the same way until Commit
+(`record.Value`), which only matters for user batches between `Put` and
+`Commit`. Possible upstream note: copy keys in `Commit`, or document it.

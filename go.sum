@@ -17,8 +17,8 @@ github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZb
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/prince776/go-dst-kit v0.2.1-0.20261127162420-bd9c248a83e0 h1:JnLKLVbL42/8m4fVXlGxy/6Z9Tvmv/V0pR5qLLqtifo=
 github.com/prince776/go-dst-kit v0.2.1-0.20261127162420-bd9c248a83e0/go.mod h1:0xndArfgTlvMaQtpg0Iwe/FhSplvNox334pv6t3XHk8=
-github.com/prince776/wal v1.3.9-0.20261127163518-f78fc67f2938 h1:pQA1lW/btzVVrVz0B/U90A91otBuZzjKjmoOzF5wOYc=
-github.com/prince776/wal v1.3.9-0.20261127163518-f78fc67f2938/go.mod h1:yovxtVGuJ6b7a5yKYqyciorZShEP0RZg9Qhmulo4yLY=
+github.com/prince776/wal v1.3.9-0.20261127164645-8248a0572370 h1:tqN3Gomcz+kebloa/KBwutDoX3mAlVdEui80rzmg1/k=
+github.com/prince776/wal v1.3.9-0.20261127164645-8248a0572370/go.mod h1:yovxtVGuJ6b7a5yKYqyciorZShEP0RZg9Qhmulo4yLY=
 github.com/robfig/cron/v3 v3.0.0 h1:kQ6Cb7aHOHTSzNVNEhmp8EcWKLb4CbiMW9h9VyIhO4E=
 github.com/robfig/cron/v3 v3.0.0/go.mod h1:eQICP3HwyT7UooqI/z+Ov+PtYAWygg1TEWWzGIFLtro=
 github.com/stretchr/testify v1.9.0 h1:HtqpIVDClZ4nwg75+f6Lvsy/wHu+3BoSGCbBAcpTsTg=

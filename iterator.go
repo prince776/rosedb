@@ -35,6 +35,9 @@ func (db *DB) NewIterator(opts IteratorOptions) *Iterator {
 		options:   opts,
 	}
 	iterator.skipToNext()
+	if bug("scan-skips-first") && iterator.Valid() {
+		iterator.Next()
+	}
 	return iterator
 }
 

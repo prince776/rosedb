@@ -131,7 +131,7 @@ func (db *DB) doMerge() error {
 			db.mu.RLock()
 			indexPos := db.index.Get(record.Key)
 			db.mu.RUnlock()
-			if indexPos != nil && positionEquals(indexPos, position) {
+			if bug("merge-copies-stale") || indexPos != nil && positionEquals(indexPos, position) {
 				// clear the batch id of the record,
 				// all data after merge will be valid data, so the batch id should be 0.
 				record.BatchId = mergeFinishedBatchID
@@ -155,6 +155,16 @@ func (db *DB) doMerge() error {
 	// After rewrite all the data, we should add a file to indicate that the merge operation is completed.
 	// So when we restart the database, we can know that the merge is completed if the file exists,
 	// otherwise, we will delete the merge directory and redo the merge operation again.
+	if fix("merge-sync") {
+		// The merge output must be durable before it is marked finished:
+		// once it is, the next Open installs it over the originals.
+		if err := mergeDB.dataFiles.Sync(); err != nil {
+			return err
+		}
+		if err := mergeDB.hintFile.Sync(); err != nil {
+			return err
+		}
+	}
 	mergeFinFile, err := mergeDB.openMergeFinishedFile()
 	if err != nil {
 		return err
@@ -162,6 +172,14 @@ func (db *DB) doMerge() error {
 	_, err = mergeFinFile.Write(encodeMergeFinRecord(prevActiveSegId))
 	if err != nil {
 		return err
+	}
+	if fix("merge-sync") {
+		if err := mergeFinFile.Sync(); err != nil {
+			return err
+		}
+		if err := dst.SyncDir(db.w.FS(), mergeDB.dir); err != nil {
+			return err
+		}
 	}
 	// close the merge finished file
 	if err := mergeFinFile.Close(); err != nil {
@@ -297,6 +315,12 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	copyFile(mergeFinNameSuffix, 1, true)
 	copyFile(hintFileNameSuffix, 1, true)
 
+	if fix("merge-sync") {
+		// The renames must be durable before the merge directory goes.
+		if err := dst.SyncDir(fsys, dirPath); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

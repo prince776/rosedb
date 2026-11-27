@@ -25,4 +25,4 @@ require (
 	github.com/stretchr/testify v1.9.0
 )
 
-replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127163518-f78fc67f2938
+replace github.com/rosedblabs/wal => github.com/prince776/wal v1.3.9-0.20261127164645-8248a0572370

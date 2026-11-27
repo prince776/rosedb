@@ -205,6 +205,9 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 		b.db.index.Delete(record.Key)
 		return nil, ErrKeyNotFound
 	}
+	if bug("get-truncates") && len(record.Value) > 0 {
+		return record.Value[:len(record.Value)-1], nil
+	}
 	return record.Value, nil
 }
 
@@ -499,7 +502,7 @@ func (b *Batch) Commit() error {
 	}
 
 	// flush wal if necessary
-	if b.options.Sync || b.db.options.Sync {
+	if (b.options.Sync || b.db.options.Sync) && !bug("skip-commit-sync") {
 		if err := b.db.dataFiles.Sync(); err != nil {
 			return err
 		}
@@ -510,7 +513,9 @@ func (b *Batch) Commit() error {
 		if record.Type == LogRecordDeleted || record.IsExpired(now) {
 			b.db.index.Delete(record.Key)
 		} else {
-			b.db.index.Put(record.Key, chunkPositions[i])
+			if !bug("stale-index-update") || b.db.index.Get(record.Key) == nil {
+				b.db.index.Put(record.Key, chunkPositions[i])
+			}
 		}
 
 		if b.db.options.WatchQueueSize > 0 {

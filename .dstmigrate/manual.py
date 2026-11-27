@@ -139,3 +139,86 @@ edit("utils/file_test.go", [
 ])
 edit("watch_test.go", [("	w, err := db.Watch()\n", "	wc, err := db.Watch()\n	w := wc.Raw()\n", 3)])
 edit("examples/watch/main.go", [("eventCh, err := db.Watch()", "watchCh, err := db.Watch()\n	eventCh := watchCh.Raw()")])
+
+# Re-inserted bugs for showing each check fails (DST.md section 4), behind
+# dstbugs switches: bug() is always false without the dstbugs build tag.
+edit("batch.go", [
+    ("	if b.options.Sync || b.db.options.Sync {\n",
+     "	if (b.options.Sync || b.db.options.Sync) && !bug(\"skip-commit-sync\") {\n"),
+    ("			b.db.index.Put(record.Key, chunkPositions[i])\n",
+     "			if !bug(\"stale-index-update\") || b.db.index.Get(record.Key) == nil {\n"
+     "				b.db.index.Put(record.Key, chunkPositions[i])\n"
+     "			}\n"),
+])
+edit("db.go", [
+    ("			// put the record into the temporary indexRecords\n",
+     "			if bug(\"index-without-batch-end\") {\n"
+     "				// apply it now, without waiting for its batch's end record\n"
+     "				if record.Type == LogRecordNormal {\n"
+     "					db.index.Put(record.Key, position)\n"
+     "				} else {\n"
+     "					db.index.Delete(record.Key)\n"
+     "				}\n"
+     "				continue\n"
+     "			}\n"
+     "			// put the record into the temporary indexRecords\n"),
+])
+edit("merge.go", [
+    ("			if indexPos != nil && positionEquals(indexPos, position) {",
+     "			if bug(\"merge-copies-stale\") || indexPos != nil && positionEquals(indexPos, position) {"),
+])
+edit("iterator.go", [
+    ("	iterator.skipToNext()\n	return iterator",
+     "	iterator.skipToNext()\n"
+     "	if bug(\"scan-skips-first\") && iterator.Valid() {\n"
+     "		iterator.Next()\n"
+     "	}\n"
+     "	return iterator"),
+])
+
+# Candidate fixes (DST.md section 12), behind dstbugs switches: fix() is
+# always false without the dstbugs build tag.
+edit("merge.go", [
+    ("	mergeFinFile, err := mergeDB.openMergeFinishedFile()\n	if err != nil {\n		return err\n	}\n	_, err = mergeFinFile.Write(encodeMergeFinRecord(prevActiveSegId))\n	if err != nil {\n		return err\n	}\n",
+     "	if fix(\"merge-sync\") {\n"
+     "		// The merge output must be durable before it is marked finished:\n"
+     "		// once it is, the next Open installs it over the originals.\n"
+     "		if err := mergeDB.dataFiles.Sync(); err != nil {\n			return err\n		}\n"
+     "		if err := mergeDB.hintFile.Sync(); err != nil {\n			return err\n		}\n"
+     "	}\n"
+     "	mergeFinFile, err := mergeDB.openMergeFinishedFile()\n	if err != nil {\n		return err\n	}\n"
+     "	_, err = mergeFinFile.Write(encodeMergeFinRecord(prevActiveSegId))\n	if err != nil {\n		return err\n	}\n"
+     "	if fix(\"merge-sync\") {\n"
+     "		if err := mergeFinFile.Sync(); err != nil {\n			return err\n		}\n"
+     "		if err := dst.SyncDir(db.w.FS(), mergeDB.dir); err != nil {\n			return err\n		}\n"
+     "	}\n"),
+    ("	copyFile(hintFileNameSuffix, 1, true)\n\n	return nil\n}",
+     "	copyFile(hintFileNameSuffix, 1, true)\n\n"
+     "	if fix(\"merge-sync\") {\n"
+     "		// The renames must be durable before the merge directory goes.\n"
+     "		if err := dst.SyncDir(fsys, dirPath); err != nil {\n			return err\n		}\n"
+     "	}\n"
+     "	return nil\n}"),
+])
+edit("batch.go", [
+    ("		b.db.index.Delete(record.Key)\n		return nil, ErrKeyNotFound\n	}\n	return record.Value, nil\n}",
+     "		b.db.index.Delete(record.Key)\n		return nil, ErrKeyNotFound\n	}\n"
+     "	if bug(\"get-truncates\") && len(record.Value) > 0 {\n		return record.Value[:len(record.Value)-1], nil\n	}\n"
+     "	return record.Value, nil\n}"),
+])
+edit("db.go", [
+    ("		if reader.CurrentSegmentId() <= mergeFinSegmentId {\n			reader.SkipCurrentSegment()\n			continue\n		}\n",
+     "		if bug(\"reopen-skips-active-segment\") && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {\n			break\n		}\n"
+     "		if reader.CurrentSegmentId() <= mergeFinSegmentId {\n			reader.SkipCurrentSegment()\n			continue\n		}\n"),
+])
+edit("db.go", [
+    ("		chunk, position, err := reader.Next()\n		if err != nil {\n			if err == io.EOF {\n				break\n			}\n			return err\n		}\n		// decode and get log record",
+     "		chunk, position, err := reader.Next()\n		if err != nil {\n			if err == io.EOF {\n				break\n			}\n"
+     "			if fix(\"truncate-torn-tail\") && errors.Is(err, wal.ErrInvalidCRC) && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {\n"
+     "				// A write torn by a crash, at the end of the log: drop it and\n"
+     "				// write on from the last whole chunk. (In an older segment,\n"
+     "				// synced when it rolled, a bad chunk is damage: Open fails.)\n"
+     "				if terr := db.dataFiles.TruncateActiveSegment(reader.CurrentChunkPosition()); terr != nil {\n					return terr\n				}\n"
+     "				break\n			}\n"
+     "			return err\n		}\n		// decode and get log record"),
+])
