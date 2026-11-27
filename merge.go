@@ -295,11 +295,13 @@ func loadMergeFiles(dirPath string) error {
 		copyFile(dataFileNameSuffix, fileId, false)
 	}
 
-	// copy MERGEFINISHED and HINT files to the original data directory
+	// copy HINT and MERGEFINISHED files to the original data directory
 	// there is only one merge finished file, so the file id is always 1,
-	// the same as the hint file.
-	copyFile(mergeFinNameSuffix, 1, true)
+	// the same as the hint file. The hint file goes first: once the merge
+	// finished file has left the merge directory, Open discards what is
+	// left there, so it must not still hold the hint file.
 	copyFile(hintFileNameSuffix, 1, true)
+	copyFile(mergeFinNameSuffix, 1, true)
 
 	return nil
 }
