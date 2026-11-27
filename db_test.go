@@ -1,6 +1,7 @@
 package rosedb
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rosedblabs/rosedb/v2/utils"
+	"github.com/rosedblabs/wal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1250,4 +1252,51 @@ func TestDB_Open_TornLastWrite(t *testing.T) {
 		_, err := db.Get(utils.GetTestKey(i))
 		require.NoError(t, err, "key %d after writing on", i)
 	}
+}
+
+// The same, with the tear inside a record's header, after a record big
+// enough to fill a block: recovery reuses its block buffer, so the torn
+// header's missing bytes are left over from the previous block, and Open
+// used to slice past the buffer with them and panic.
+func TestDB_Open_TornLastWriteHeader(t *testing.T) {
+	options := DefaultOptions
+	options.DirPath = filepath.Join(t.TempDir(), "rosedb")
+	db, err := Open(options)
+	require.NoError(t, err)
+	big := bytes.Repeat([]byte{0xff}, 40000) // fills the first block with 0xff bytes
+	require.NoError(t, db.Put([]byte("big"), big))
+	require.NoError(t, db.Put([]byte("torn"), []byte("the torn write")))
+	require.NoError(t, db.Close())
+
+	// Leave only the first 3 bytes of the header of the last write's first
+	// record (a put is its record and then its batch's end record).
+	segment := filepath.Join(options.DirPath, fmt.Sprintf("%09d%s", 1, dataFileNameSuffix))
+	reader := func() *wal.Reader {
+		w, err := wal.Open(wal.Options{DirPath: options.DirPath, SegmentSize: options.SegmentSize, SegmentFileExt: dataFileNameSuffix})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = w.Close() })
+		return w.NewReader()
+	}()
+	var last *wal.ChunkPosition
+	for {
+		chunk, pos, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if record := decodeLogRecord(chunk); string(record.Key) == "torn" {
+			last = pos
+		}
+	}
+	require.NotNil(t, last)
+	require.NoError(t, os.Truncate(segment, int64(last.BlockNumber)*32*KB+last.ChunkOffset+3))
+
+	db, err = Open(options)
+	require.NoError(t, err, "open after a write torn inside its header")
+	defer func() { _ = db.Close() }()
+	got, err := db.Get([]byte("big"))
+	require.NoError(t, err)
+	require.Equal(t, big, got)
+	_, err = db.Get([]byte("torn"))
+	require.ErrorIs(t, err, ErrKeyNotFound)
 }
