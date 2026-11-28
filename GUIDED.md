@@ -149,6 +149,23 @@ strike fork (a fault injected just after the fork); they are guided's wins
 (1.8x to 17x). Fresh finds come 1.5-1.9x later than plain's: half the
 budget goes to forks.
 
+### Re-validation on go-dst-kit abface0
+
+go-dst-kit main abface0 (relative stalls, error latency, the I/O
+power-loss restart, OpenFiles, DiskStalls since 4ed2672), rosedb guided
+953f0ff, defaults (strike 0.5, fresh 0.5). Controls, no plant: plain 0
+of 1000 seeds, guided 0 of 1000 runs. The four cells forks had won:
+
+| Cell | 4ed2672 | abface0 (via) | Plain |
+|---|---|---|---|
+| install from 12001 | 1354 | 1656 (state, strike) | 2466 |
+| torn from 1 | 125 | 439 (states, strike chain) | 2108 |
+| hint from 1 | 1586 | 950 (marker "error: a commit's write failed") | none in 4000 |
+| hint from 8001 | 725 | 283 (progress "segments since the last merge", strike) | 2576 |
+
+Every find's path passes with no plant. The runs moved (the library
+changes alter schedules); guided still wins all four.
+
 ### Fresh share 0.75
 
 go-dst-kit abface0, rosedb guided 096586c, `GUIDED_FRESH=0.75`.
