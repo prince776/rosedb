@@ -165,6 +165,7 @@ func TestDSTGuidedCompare(t *testing.T) {
 		}
 	case "guided":
 		o.Explore = budget
+		o.KeepGoing = os.Getenv("GUIDED_KEEPGOING") != "" // else stop after the generation of the first failure
 		o.ExploreBy = "markers,states,progress"
 		if by := os.Getenv("GUIDED_BY"); by != "" {
 			o.ExploreBy = by
