@@ -184,6 +184,12 @@ func TestDSTGuidedCompare(t *testing.T) {
 	default:
 		t.Fatalf("GUIDED_ARM %q", arm)
 	}
+	for i, r := range rep.Failed {
+		if i < 3 {
+			e := r.Err.Error()
+			t.Logf("FAILED path %s (via %q): %s", r.Path, r.Via, e[:min(len(e), 600)])
+		}
+	}
 	kinds, roots, via := map[string]int{}, map[uint64]bool{}, map[string]int{}
 	for _, r := range rep.Failed {
 		kinds[failureKind(r.Err)]++
