@@ -31,7 +31,7 @@ var guidedFaults = dsttest.Faults{Crash: true, Kill: true, Disk: true}
 // guidedFixes are the known fixes and the testbed's own finding (a
 // merge drops records superseded by writes not yet durable:
 // TestScriptedMergeSupersededUnsynced).
-const guidedFixes = knownFixes + ",merge-syncs-newer-writes"
+const guidedFixes = knownFixes + ",merge-syncs-newer-writes,data-dir-synced,merge-install-ordered"
 
 func guidedOpts(seeds int) dsttest.Options {
 	return dsttest.Options{Seeds: seeds, Faults: guidedFaults, FaultPhase: time.Second, RecoveryPhase: 600 * time.Millisecond, KeepGoing: true, DeterminismChecks: -1}
@@ -54,10 +54,29 @@ func TestDSTGuidedBaseline(t *testing.T) {
 // events in one run.
 var guidedPlants = []string{
 	"install-last-not-idempotent",  // a merge finished, its install (at Open or in Merge(true)) cut by a power loss after the last segment moved, then Open
-	"rotate-sync-deferred",         // a batch rolls the segment, a synced commit or DB.Sync within 2ms, a power loss before the deferred fsync
-	"merged-next-segment-skipped",  // a merge finished but not installed, the segment after it rolled, then an Open installs it
+	"rotate-sync-deferred",         // a batch rolls the segment, a synced commit or DB.Sync within 300µs, a power loss before the deferred fsync
+	"merged-next-segment-skipped",  // a merge finished but not installed, two more segments rolled, then an Open installs it
 	"torn-first-chunk-kept",        // a merge installed, the first write into its new segment torn by a power loss, then Open
 	"merge-hint-unsynced-multiseg", // a merge whose output fills three segments, a power loss before the hint is written back
+}
+
+// setPlant turns plant on: a DSTBUG switch, or "unfix:<switch>" for one
+// of the fixes left off (a real bug, as found: finding 12 is
+// "unfix:merge-syncs-newer-writes").
+func setPlant(t *testing.T, plant string) {
+	if fix, ok := strings.CutPrefix(plant, "unfix:"); ok {
+		var on []string
+		for _, f := range strings.Split(guidedFixes, ",") {
+			if f != fix {
+				on = append(on, f)
+			}
+		}
+		t.Setenv("DSTFIX", strings.Join(on, ","))
+		t.Setenv("DSTBUG", "")
+		return
+	}
+	t.Setenv("DSTFIX", guidedFixes)
+	t.Setenv("DSTBUG", plant)
 }
 
 // failureKind is a failure's check: its message up to the first colon.
@@ -86,9 +105,8 @@ func TestDSTGuidedRates(t *testing.T) {
 	if p := os.Getenv("GUIDED_PLANT"); p != "" {
 		plants = strings.Split(p, ",")
 	}
-	t.Setenv("DSTFIX", guidedFixes)
 	for _, p := range plants {
-		t.Setenv("DSTBUG", p)
+		setPlant(t, p)
 		o := guidedOpts(seeds)
 		o.FirstSeed = first
 		start := time.Now()
@@ -113,8 +131,10 @@ func TestDSTGuidedRates(t *testing.T) {
 // TestDSTGuidedCompare: runs to a plant's first failure, plain sweep
 // against guided exploration (dsttest.Explore), within a budget.
 // GUIDED_ARM=plain|guided, GUIDED_PLANT (one), GUIDED_FIRST (1),
-// GUIDED_BUDGET (2000), GUIDED_BY (ExploreBy; default every signal but
-// interleaving pairs, which cost a stack walk per step).
+// GUIDED_BUDGET (2000), GUIDED_BY (ExploreBy; default markers, states
+// and progress: interleaving pairs cost a stack walk per step). A guided
+// exploration runs its whole budget; the report gives the runs to the
+// first and third failures, and the distinct roots that failed.
 func TestDSTGuidedCompare(t *testing.T) {
 	arm, plant := os.Getenv("GUIDED_ARM"), os.Getenv("GUIDED_PLANT")
 	if arm == "" || plant == "" {
@@ -127,14 +147,13 @@ func TestDSTGuidedCompare(t *testing.T) {
 	if n, err := strconv.ParseUint(os.Getenv("GUIDED_FIRST"), 10, 64); err == nil {
 		first = n
 	}
-	t.Setenv("DSTFIX", guidedFixes)
-	t.Setenv("DSTBUG", plant)
+	setPlant(t, plant)
 	o := guidedOpts(budget)
 	o.FirstSeed = first
 	start := time.Now()
 	var rep dsttest.Report
-	firstAt := -1  // runs up to and including the first failure
-	firstVia := "" // the feature the first failing run was forked for ("": a fresh seed)
+	firstAt, thirdAt := -1, -1 // runs up to and including the first and third failures
+	firstVia := ""             // the feature the first failing run was forked for ("": a fresh seed)
 	switch arm {
 	case "plain":
 		o.KeepGoing = false // the runs before the first failure all run
@@ -146,14 +165,20 @@ func TestDSTGuidedCompare(t *testing.T) {
 		}
 	case "guided":
 		o.Explore = budget
-		o.ExploreBy = "markers,order,states,progress"
+		o.ExploreBy = "markers,states,progress"
 		if by := os.Getenv("GUIDED_BY"); by != "" {
 			o.ExploreBy = by
 		}
 		rep = dsttest.Explore(o, guided)
+		n := 0
 		for i, r := range rep.Results {
-			if r.Err != nil && firstAt < 0 {
+			if r.Err == nil {
+				continue
+			}
+			if n++; n == 1 {
 				firstAt, firstVia = i+1, r.Via
+			} else if n == 3 {
+				thirdAt = i + 1
 			}
 		}
 	default:
@@ -181,6 +206,6 @@ func TestDSTGuidedCompare(t *testing.T) {
 	sort.Strings(ks)
 	el := time.Since(start)
 	ran := rep.Runs
-	t.Logf("RESULT plant=%s arm=%s first=%d budget=%d: first failure at run %d (via %q); %d failing runs from %d roots; %d runs in %v (%v/run); %d states; kinds: %s; via: %s",
-		plant, arm, first, budget, firstAt, firstVia, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
+	t.Logf("RESULT plant=%s arm=%s first=%d budget=%d: first failure at run %d (via %q), third at %d; %d failing runs from %d roots; %d runs in %v (%v/run); %d states; kinds: %s; via: %s",
+		plant, arm, first, budget, firstAt, firstVia, thirdAt, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
 }

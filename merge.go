@@ -373,6 +373,14 @@ func loadMergeFiles(fsys dst.FS, dirPath string, mark func(string)) (installed b
 		// The hint file first: once MERGEFIN leaves the merge directory
 		// nothing there is installed again.
 		copyFile(hintFileNameSuffix, 1, true)
+		if fix("merge-install-ordered") {
+			// A crash may keep a later directory change and drop an
+			// earlier one: MERGEFIN must not reach the disk before the
+			// segments and hint file it vouches for.
+			if err := dst.SyncDir(fsys, dirPath); err != nil {
+				return false, err
+			}
+		}
 		copyFile(mergeFinNameSuffix, 1, true)
 	} else {
 		copyFile(mergeFinNameSuffix, 1, true)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,14 @@ func Open(options Options) (*DB, error) {
 	if _, err := w.FS().Stat(dir); err != nil {
 		if err := w.FS().MkdirAll(dir, os.ModePerm); err != nil {
 			return nil, err
+		}
+		if fix("data-dir-synced") {
+			// The new directory's entry is durable only once its parent
+			// is synced: without it a power loss can take the whole
+			// database, synced writes and all.
+			if err := dst.SyncDir(w.FS(), filepath.Dir(dir)); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -723,9 +732,9 @@ func (db *DB) loadIndexFromWAL() error {
 			reader.SkipCurrentSegment()
 			continue
 		}
-		if bug("merged-next-segment-skipped") && db.installedAtOpen && reader.CurrentSegmentId() == mergeFinSegmentId+1 && db.dataFiles.ActiveSegmentID() > mergeFinSegmentId+1 {
-			// planted: an Open that installs a merge takes the first
-			// segment after the merged ones for merged too
+		if bug("merged-next-segment-skipped") && db.installedAtOpen && reader.CurrentSegmentId() == mergeFinSegmentId+1 && db.dataFiles.ActiveSegmentID() > mergeFinSegmentId+2 {
+			// planted: an Open that installs a merge with two segments or
+			// more after it takes the first of them for merged too
 			reader.SkipCurrentSegment()
 			continue
 		}

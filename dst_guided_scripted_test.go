@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
@@ -34,9 +35,16 @@ func scriptSeed(t *testing.T, seed uint64, plant string, fn func(h *dsttest.Harn
 // scriptFixes is scriptSeed with the fixes on.
 func scriptFixes(t *testing.T, seed uint64, fixes, plant string, fn func(h *dsttest.Harness, m *dsttest.Machine) error) error {
 	t.Helper()
+	return scriptOn(t, seed, dsttest.Options{}, fixes, plant, fn)
+}
+
+// scriptOn is scriptFixes with opts (its faults set what the disk does
+// at a crash).
+func scriptOn(t *testing.T, seed uint64, opts dsttest.Options, fixes, plant string, fn func(h *dsttest.Harness, m *dsttest.Machine) error) error {
+	t.Helper()
 	t.Setenv("DSTFIX", fixes)
 	t.Setenv("DSTBUG", plant)
-	r := dsttest.RunSeed(seed, dsttest.Options{}, func(h *dsttest.Harness) {
+	r := dsttest.RunSeed(seed, opts, func(h *dsttest.Harness) {
 		m := h.Machine("db", func(w *dst.World) {})
 		h.Go(func(w *dst.World) {
 			if err := fn(h, m); err != nil {
@@ -207,7 +215,7 @@ func TestScriptedNextSegment(t *testing.T) {
 		if err := db.Merge(false); err != nil {
 			return err
 		}
-		for k := 4; k < 16; k++ { // 96KB after the merge: past one segment
+		for k := 4; k < 22; k++ { // 144KB after the merge: past two segments
 			if err := put(k, 8*KB); err != nil {
 				return err
 			}
@@ -372,4 +380,165 @@ func TestScriptedMergeSupersededUnsynced(t *testing.T) {
 		t.Fatal("no seed of 40 lost k00 without the fix")
 	}
 	t.Logf("without merge-syncs-newer-writes: %d of 40 seeds lose k00", lost)
+}
+
+// Finding 13 (no plant): Open creates the database directory but never
+// syncs its parent, so on a disk whose directory changes survive a crash
+// each on its own (simfs UnorderedDirs, as POSIX allows), a power loss
+// can take the whole directory: every synced write. Here: Sync on, puts,
+// a power loss, Open. Fails on some seeds without data-dir-synced, on
+// none with it. Only seeds whose disk keeps directory changes unordered
+// and doesn't lose power inside I/O calls are used.
+func TestScriptedDataDirSynced(t *testing.T) {
+	qualified := 0
+	opts := dsttest.Options{Faults: dsttest.Faults{Disk: true}, FaultPhase: time.Second, RecoveryPhase: time.Second}
+	fn := func(h *dsttest.Harness, m *dsttest.Machine) error {
+		if sw := h.Swarm(); !sw.DiskUnorderedDirs || sw.IOCrashProb > 0 {
+			return nil
+		}
+		qualified++
+		db, err := Open(scriptOpts(m.World(), 64*KB, true))
+		if err != nil {
+			return err
+		}
+		want := map[int][]byte{}
+		for k := range 4 {
+			want[k] = value(k, 1*KB)
+			if err := db.Put(dstKey(k), want[k]); err != nil {
+				return err
+			}
+		}
+		m.Crash()
+		m.Restart()
+		db, err = Open(scriptOpts(m.World(), 64*KB, true))
+		if err != nil {
+			return fmt.Errorf("R1: Open: %v", err)
+		}
+		defer db.Close()
+		if err := expectKeys(db, want); err != nil {
+			return fmt.Errorf("D/A after a crash: %v", err)
+		}
+		return nil
+	}
+	without := strings.ReplaceAll(guidedFixes, ",data-dir-synced", "")
+	lost := 0
+	for seed := uint64(1); seed <= 200; seed++ {
+		if err := scriptOn(t, seed, opts, guidedFixes, "", fn); err != nil {
+			t.Fatalf("seed %d with the fix: %v", seed, err)
+		}
+		if err := scriptOn(t, seed, opts, without, "", fn); err != nil {
+			if !strings.Contains(err.Error(), "D/A after a crash") {
+				t.Fatalf("seed %d without the fix: %v", seed, err)
+			}
+			lost++
+		}
+	}
+	t.Logf("%d runs on unordered disks", qualified)
+	if lost == 0 {
+		t.Fatal("no seed of 200 lost the database without the fix")
+	}
+	t.Logf("without data-dir-synced: %d of 200 seeds lose every synced put", lost)
+}
+
+// crashAfterRename is an FS that crashes its machine just after renaming
+// a file whose new name ends in suffix; later calls fail.
+type crashAfterRename struct {
+	dst.FS
+	suffix  string
+	crash   func()
+	crashed bool
+}
+
+func (c *crashAfterRename) Rename(oldpath, newpath string) error {
+	if c.crashed {
+		return errors.New("crashed")
+	}
+	err := c.FS.Rename(oldpath, newpath)
+	if strings.HasSuffix(newpath, c.suffix) {
+		c.crashed = true
+		c.crash()
+	}
+	return err
+}
+
+func (c *crashAfterRename) Remove(name string) error {
+	if c.crashed {
+		return errors.New("crashed")
+	}
+	return c.FS.Remove(name)
+}
+
+func (c *crashAfterRename) RemoveAll(name string) error {
+	if c.crashed {
+		return errors.New("crashed")
+	}
+	return c.FS.RemoveAll(name)
+}
+
+// Finding 14 (no plant): installing a merge renames the merged segments,
+// the hint file, then MERGEFIN into the data directory, and syncs it only
+// at the end. A crash may keep a later directory change and drop an
+// earlier one (simfs UnorderedDirs), so a power loss there can leave
+// MERGEFIN, which tells Open the segments it names are merged, without
+// the merged segments and hint file: their keys are lost. Here: a
+// finished Merge(false), its install cut by a power loss just after
+// MERGEFIN's rename, then Open. Fails on some seeds without
+// merge-install-ordered, on none with it.
+func TestScriptedMergeInstallOrdered(t *testing.T) {
+	opts := dsttest.Options{Faults: dsttest.Faults{Disk: true}, FaultPhase: time.Second, RecoveryPhase: time.Second}
+	fn := func(h *dsttest.Harness, m *dsttest.Machine) error {
+		if sw := h.Swarm(); !sw.DiskUnorderedDirs || sw.IOCrashProb > 0 {
+			return nil
+		}
+		w := m.World()
+		db, err := Open(scriptOpts(w, 64*KB, true))
+		if err != nil {
+			return err
+		}
+		want := map[int][]byte{}
+		for k := range 12 {
+			want[k] = value(k, 8*KB)
+			if err := db.Put(dstKey(k), want[k]); err != nil {
+				return err
+			}
+		}
+		if err := db.Merge(false); err != nil {
+			return err
+		}
+		if err := db.Close(); err != nil {
+			return err
+		}
+		fsys := &crashAfterRename{FS: w.FS(), suffix: mergeFinNameSuffix, crash: m.Crash}
+		loadMergeFiles(fsys, "db", func(string) {}) // cut short by the crash
+		if !fsys.crashed {
+			return errors.New("the install never renamed MERGEFIN")
+		}
+		m.Restart()
+		db, err = Open(scriptOpts(m.World(), 64*KB, true))
+		if err != nil {
+			return fmt.Errorf("R1: Open: %v", err)
+		}
+		defer db.Close()
+		if err := expectKeys(db, want); err != nil {
+			return fmt.Errorf("D/A after a crash: %v", err)
+		}
+		return nil
+	}
+	without := strings.ReplaceAll(guidedFixes, ",merge-install-ordered", "")
+	lost := 0
+	for seed := uint64(1); seed <= 200; seed++ {
+		if err := scriptOn(t, seed, opts, guidedFixes, "", fn); err != nil {
+			t.Fatalf("seed %d with the fix: %v", seed, err)
+		}
+		if err := scriptOn(t, seed, opts, without, "", fn); err != nil {
+			if !strings.Contains(err.Error(), "D/A after a crash") && !strings.Contains(err.Error(), "C1") {
+				t.Fatalf("seed %d without the fix: %v", seed, err)
+			}
+			lost++
+		}
+	}
+	if lost == 0 {
+		t.Fatal("no seed of 200 lost keys without the fix")
+	}
+	t.Logf("without merge-install-ordered: %d of 200 seeds lose merged keys", lost)
 }
