@@ -222,3 +222,26 @@ func TestDSTGuidedCompare(t *testing.T) {
 	t.Logf("RESULT plant=%s arm=%s strike=%.2f fresh=%.2f first=%d budget=%d: first failure at run %d (via %q), third at %d; %d failing runs from %d roots; %d runs in %v (%v/run); %d states; kinds: %s; via: %s",
 		plant, arm, o.ExploreStrike, o.ExploreFresh, first, budget, firstAt, firstVia, thirdAt, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
 }
+
+// TestDSTGuidedShrink shrinks a failing path (dsttest.Shrink):
+// GUIDED_SHRINK_PATH, GUIDED_PLANT, GUIDED_SHRINK_BUDGET (150).
+func TestDSTGuidedShrink(t *testing.T) {
+	ps := os.Getenv("GUIDED_SHRINK_PATH")
+	if ps == "" {
+		t.Skip("GUIDED_SHRINK_PATH and GUIDED_PLANT to shrink")
+	}
+	p, err := dsttest.ParsePath(ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := 150
+	if n, err := strconv.Atoi(os.Getenv("GUIDED_SHRINK_BUDGET")); err == nil {
+		budget = n
+	}
+	setPlant(t, os.Getenv("GUIDED_PLANT"))
+	start := time.Now()
+	s := dsttest.Shrink(guidedOpts(1), guided, p, budget)
+	t.Logf("SHRUNK %v in %v", s, time.Since(start).Round(time.Second))
+	t.Logf("from: %.220v", s.From.Err)
+	t.Logf("to:   %.220v", s.Result.Err)
+}
