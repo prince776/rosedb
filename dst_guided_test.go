@@ -170,6 +170,9 @@ func TestDSTGuidedCompare(t *testing.T) {
 		if by := os.Getenv("GUIDED_BY"); by != "" {
 			o.ExploreBy = by
 		}
+		if x, err := strconv.ParseFloat(os.Getenv("GUIDED_STRIKE"), 64); err == nil {
+			o.ExploreStrike = x // the share of forks that strike
+		}
 		rep = dsttest.Explore(o, guided)
 		n := 0
 		for i, r := range rep.Results {
@@ -213,6 +216,6 @@ func TestDSTGuidedCompare(t *testing.T) {
 	sort.Strings(ks)
 	el := time.Since(start)
 	ran := rep.Runs
-	t.Logf("RESULT plant=%s arm=%s first=%d budget=%d: first failure at run %d (via %q), third at %d; %d failing runs from %d roots; %d runs in %v (%v/run); %d states; kinds: %s; via: %s",
-		plant, arm, first, budget, firstAt, firstVia, thirdAt, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
+	t.Logf("RESULT plant=%s arm=%s strike=%.2f first=%d budget=%d: first failure at run %d (via %q), third at %d; %d failing runs from %d roots; %d runs in %v (%v/run); %d states; kinds: %s; via: %s",
+		plant, arm, o.ExploreStrike, first, budget, firstAt, firstVia, thirdAt, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
 }

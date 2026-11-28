@@ -125,6 +125,7 @@ type model struct {
 	durable  int
 	tick     int64 // a logical clock: one goroutine runs at a time
 	unsynced int   // bytes acknowledged since the last durable point
+	openedAt int   // the first op of the current instance (its BytesPerSync count starts there)
 }
 
 func newModel(c cfg) *model {
@@ -171,18 +172,35 @@ func (m *model) refused(i int) {
 }
 
 // acked records op i's success; synced says it was durable on return.
+//
+// BytesPerSync (D4): rosedb counts its WAL chunks' bytes (at least the
+// model's key and value bytes) from its own last sync, which the model
+// doesn't see. If the model's bytes over ops a..i reach BytesPerSync,
+// rosedb synced at some op in a..i (else its count at i would have
+// reached it, and it would have synced at i): op a is durable, but op i
+// need not be.
 func (m *model) acked(i int, synced bool) {
 	m.ops[i].ackedAt = m.now()
 	m.unsynced += m.ops[i].bytes
-	if synced || (m.cfg.bytesPerSync > 0 && m.unsynced >= m.cfg.bytesPerSync) {
+	if synced {
 		m.markDurable(i + 1)
+		return
+	}
+	if m.cfg.bytesPerSync > 0 {
+		sum := 0
+		for a := i; a >= m.openedAt; a-- {
+			if sum += m.ops[a].bytes; sum >= m.cfg.bytesPerSync {
+				m.markDurable(a + 1)
+				break
+			}
+		}
 	}
 }
 
 // opened records a new instance: its BytesPerSync count starts at Open
 // (a Close doesn't sync, and an instance can't know what an earlier one
 // left unsynced), so the count restarts; what is durable doesn't change.
-func (m *model) opened() { m.unsynced = 0 }
+func (m *model) opened() { m.unsynced, m.openedAt = 0, len(m.ops) }
 
 // rolled records that the last op's write rolled the log to a new segment:
 // the WAL syncs the old segment first, so every earlier op is durable, and
