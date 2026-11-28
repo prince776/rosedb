@@ -574,6 +574,21 @@ option exists to bound.
 - A plain reading of the code would have found this; DST found it
   because the check was written from the option's documentation, not
   from the code.
+- Re-checked 2026-11-28 (guided-exploration testbed, branch `guided`
+  ffe1c29): the model's D4 count above was not conservative. It counted
+  from its own last durable point, while rosedb counts its (larger)
+  chunk bytes from its own last sync, so after rosedb synced and
+  restarted its count the model could claim later ops durable that
+  rosedb owed nothing. The sound rule: if the model's bytes over ops
+  a..i since Open reach BytesPerSync, rosedb synced at some op in a..i,
+  so op a is durable (op i need not be). Replayed on this commit's
+  go-dst-kit (8c1fe23) with that rule and fixes 1-5: seeds 32 and 37
+  still fail, and pass with `bytes-per-sync`; seed 11 passes (it was the
+  model's false positive). `TestBytesPerSync` is sound as it stands (all
+  but the last 4KB of puts must survive). The finding stands. The rule
+  is in `guided`'s `dst_test.go` (`model.acked`,
+  `TestModelBytesPerSyncWindow`); this branch's model still has the old
+  count.
 
 ### 12.7 Open installs the hint file of a merge that didn't finish (rosedb bug, R1/D1)
 
