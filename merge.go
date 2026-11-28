@@ -51,7 +51,7 @@ func (db *DB) Merge(reopenAfterDone bool) error {
 	_ = db.closeFiles()
 
 	// replace original file
-	err := loadMergeFiles(db.w.FS(), db.dir)
+	_, err := loadMergeFiles(db.w.FS(), db.dir, db.options.markf)
 	if err != nil {
 		return err
 	}
@@ -100,6 +100,8 @@ func (db *DB) doMerge() error {
 		db.mu.Unlock()
 		return err
 	}
+
+	db.options.markf("merge: rotated the active segment")
 
 	// we can unlock the mutex here, because the write-ahead log files has been rotated,
 	// and the new active segment file will be used for the subsequent writes.
@@ -162,13 +164,29 @@ func (db *DB) doMerge() error {
 	// After rewrite all the data, we should add a file to indicate that the merge operation is completed.
 	// So when we restart the database, we can know that the merge is completed if the file exists,
 	// otherwise, we will delete the merge directory and redo the merge operation again.
+	if fix("merge-syncs-newer-writes") {
+		// The merge left out every record a newer write superseded, and
+		// the install removes the originals: those newer writes, in the
+		// segments after the merged ones and unsynced, must be durable
+		// first, or a power loss after the install loses both versions.
+		if err := db.dataFiles.Sync(); err != nil {
+			return err
+		}
+	}
+	db.options.markf("merge: output written")
+	if mergeDB.dataFiles.ActiveSegmentID() > 1 {
+		db.options.markf("merge: output spans segments")
+	}
 	if fix("merge-sync") {
 		// The merge output must be durable before it is marked finished:
 		// once it is, the next Open installs it over the originals.
 		if err := mergeDB.dataFiles.Sync(); err != nil {
 			return err
 		}
-		if err := mergeDB.hintFile.Sync(); err != nil {
+		if bug("merge-hint-unsynced-multiseg") && mergeDB.dataFiles.ActiveSegmentID() > 2 {
+			// planted: with the output in three segments or more, the
+			// hint file's sync is taken for done by the data files' one
+		} else if err := mergeDB.hintFile.Sync(); err != nil {
 			return err
 		}
 	}
@@ -192,6 +210,7 @@ func (db *DB) doMerge() error {
 	if err := mergeFinFile.Close(); err != nil {
 		return err
 	}
+	db.options.markf("merge: finished")
 
 	// all done successfully, return nil
 	return nil
@@ -269,15 +288,17 @@ func positionEquals(a, b *wal.ChunkPosition) bool {
 
 // loadMergeFiles loads all the merge files, and copy the data to the original data directory.
 // If there is no merge files, or the merge operation is not completed, it will return nil.
-func loadMergeFiles(fsys dst.FS, dirPath string) error {
+// It reports whether it installed a finished merge; mark records
+// situations for the DST harness.
+func loadMergeFiles(fsys dst.FS, dirPath string, mark func(string)) (installed bool, err error) {
 	// check if there is a merge directory
 	mergeDirPath := mergeDirPath(dirPath)
 	if _, err := fsys.Stat(mergeDirPath); err != nil {
 		// does not exist, just return.
 		if os.IsNotExist(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 
 	// remove the merge directory at last
@@ -304,13 +325,15 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	// get the merge finished segment id
 	mergeFinSegmentId, err := getMergeFinSegmentId(fsys, mergeDirPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if fix("merge-unfinished-discarded") && mergeFinSegmentId == 0 {
 		// The merge didn't finish: discard it (the deferred RemoveAll),
 		// installing nothing, its hint file least of all.
-		return nil
+		mark("install: discarded an unfinished merge")
+		return false, nil
 	}
+	mark("install: started")
 	// now we get the merge finished segment id, so all the segment id less than the merge finished segment id
 	// should be moved to the original data directory, and the original data files should be deleted.
 	for fileId := uint32(1); fileId <= mergeFinSegmentId; fileId++ {
@@ -324,21 +347,23 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 		// 	return err
 		// }
 
-		if fix("merge-install-idempotent") {
+		if fix("merge-install-idempotent") && !(bug("install-last-not-idempotent") && fileId == mergeFinSegmentId) {
 			// Installed already (an interrupted install, run again): the
 			// file here is the merged one; keep it.
 			if _, err := fsys.Stat(wal.SegmentFileName(mergeDirPath, dataFileNameSuffix, fileId)); os.IsNotExist(err) {
+				mark("install: resumed an interrupted install")
 				continue
 			}
 		}
 		// remove the original data file
 		if _, err = fsys.Stat(destFile); err == nil {
 			if err = fsys.Remove(destFile); err != nil {
-				return err
+				return false, err
 			}
 		}
 		// move the merge data file to the original data directory
 		copyFile(dataFileNameSuffix, fileId, false)
+		mark("install: moved a segment")
 	}
 
 	// copy MERGEFINISHED and HINT files to the original data directory
@@ -357,10 +382,11 @@ func loadMergeFiles(fsys dst.FS, dirPath string) error {
 	if fix("merge-sync") {
 		// The renames must be durable before the merge directory goes.
 		if err := dst.SyncDir(fsys, dirPath); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	mark("install: done")
+	return true, nil
 }
 
 func getMergeFinSegmentId(fsys dst.FS, mergePath string) (wal.SegmentID, error) {

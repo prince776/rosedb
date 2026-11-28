@@ -492,10 +492,15 @@ func (b *Batch) Commit() error {
 	b.db.dataFiles.PendingWrites(endRecord)
 
 	// write to wal file
+	seg := b.db.dataFiles.ActiveSegmentID()
 	chunkPositions, err := b.db.dataFiles.WriteAll()
 	if err != nil {
 		b.db.dataFiles.ClearPendingWrites()
+		b.db.options.markf("error: a commit's write failed")
 		return err
+	}
+	if b.db.dataFiles.ActiveSegmentID() != seg {
+		b.db.options.markf("write: rolled the segment")
 	}
 	if len(chunkPositions) != len(b.pendingWrites)+1 {
 		panic("chunk positions length is not equal to pending writes length")
@@ -513,6 +518,7 @@ func (b *Batch) Commit() error {
 	}
 	if needSync && !bug("skip-commit-sync") {
 		if err := b.db.dataFiles.Sync(); err != nil {
+			b.db.options.markf("error: a commit's sync failed")
 			return err
 		}
 		b.db.bytesSinceSync = 0

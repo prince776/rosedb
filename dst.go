@@ -56,3 +56,11 @@ func lockDir(w *dst.World, dir string) (lock dirLock, hold bool, err error) {
 	}
 	return unlockFunc(unlock), true, nil
 }
+
+// mark records a situation for the DST harness (Options.mark); nil
+// outside it.
+func (o *Options) markf(name string) {
+	if o.mark != nil {
+		o.mark(name)
+	}
+}

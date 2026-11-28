@@ -12,6 +12,10 @@ import (
 
 // Options specifies the options for opening a database.
 type Options struct {
+	// mark, set only by the DST harness, records that the database
+	// reached a situation worth steering toward (a Sometimes marker).
+	mark func(string)
+
 	// DirPath specifies the directory path where the WAL segment files will be stored.
 	DirPath string
 

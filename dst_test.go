@@ -365,6 +365,11 @@ const (
 
 // scenario varies the contract test.
 type scenario struct {
+	// guided: record rosedb's own situations as markers (Options.mark),
+	// and register the abstract state and progress quantities guided
+	// exploration steers by (probe).
+	guided bool
+
 	// finalPowerLoss: after the quiet run, cut the power and check that
 	// everything synced survived. Known bugs (findings 1 and 2) break it,
 	// so the default build's sweep leaves it out (the dstbugs build runs it
@@ -382,10 +387,17 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 	quietDone := false // the quiet run after the fault phase finished
 	var quietErr error
 	var mach *dsttest.Machine
+	var pr *probe
+	if sc.guided {
+		pr = newProbe(h, m)
+	}
 	mach = h.Machine("db", func(w *dst.World) {
 		boots++
 		opts := DefaultOptions
 		opts.World, opts.DirPath = w, "db"
+		if pr != nil {
+			opts.mark = pr.mark
+		}
 		opts.Sync, opts.BytesPerSync, opts.SegmentSize = c.sync, uint32(c.bytesPerSync), c.segmentSize
 		if boots > 1 { // at the first boot it would move the whole run
 			logDir(w, "db")
@@ -437,7 +449,7 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 		if quietDone {
 			return // the final power loss: checked; nothing more to do
 		}
-		run(h, w, m, db, opts, c, &runFeatures{merge, reopen, closeRace, iterators, largeBatch}, func(err error) {
+		run(h, w, m, db, opts, c, &runFeatures{merge, reopen, closeRace, iterators, largeBatch, pr}, func(err error) {
 			quietErr = err
 			quietDone = true
 		})
@@ -466,7 +478,10 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 	h.Expect(append([]string{"batch rolled back", "DB.Sync"}, expect...)...)
 }
 
-type runFeatures struct{ merge, reopen, closeRace, iterators, largeBatch bool }
+type runFeatures struct {
+	merge, reopen, closeRace, iterators, largeBatch bool
+	probe                                           *probe // nil but in guided runs
+}
 
 // run is one incarnation: the writer, readers and merger, until the fault
 // phase ends; then the quiet run's checks.
@@ -714,9 +729,13 @@ func run(h *dsttest.Harness, w *dst.World, m *model, db *DB, opts Options, c cfg
 			h.Sometimes("clean reopen")
 			life.Unlock()
 		}
-		if cur.dataFiles.ActiveSegmentID() != seg {
+		if now := cur.dataFiles.ActiveSegmentID(); now != seg {
 			h.Sometimes("segment rolled")
 			m.rolled()
+			seg = now
+		}
+		if f.probe != nil {
+			f.probe.wrote(uint32(seg))
 		}
 		if r.IntN(3) == 0 {
 			w.Sleep(time.Duration(r.IntN(5000)) * time.Microsecond)

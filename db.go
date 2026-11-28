@@ -44,6 +44,7 @@ type DB struct {
 	hintFile         *wal.WAL // hint file is used to store the key and the position for fast startup.
 	index            index.Indexer
 	options          Options
+	installedAtOpen  bool // Open installed a finished merge
 	fileLock         dirLock
 	bytesSinceSync   uint32 // fix bytes-per-sync: WAL bytes since a sync
 	mu               dst.RWMutex
@@ -103,20 +104,25 @@ func Open(options Options) (*DB, error) {
 	}
 
 	// load merge files if exists
-	if err = loadMergeFiles(w.FS(), dir); err != nil {
+	installed, err := loadMergeFiles(w.FS(), dir, options.markf)
+	if err != nil {
 		return nil, err
+	}
+	if installed {
+		options.markf("install: at Open")
 	}
 
 	// init DB instance
 	db := &DB{
-		index:        index.NewIndexer(),
-		options:      options,
-		fileLock:     fileLock,
-		batchPool:    sync.Pool{New: newBatch},
-		recordPool:   sync.Pool{New: newRecord},
-		encodeHeader: make([]byte, maxLogRecordHeaderSize),
-		w:            w,
-		dir:          dir,
+		index:           index.NewIndexer(),
+		options:         options,
+		fileLock:        fileLock,
+		batchPool:       sync.Pool{New: newBatch},
+		recordPool:      sync.Pool{New: newRecord},
+		encodeHeader:    make([]byte, maxLogRecordHeaderSize),
+		w:               w,
+		dir:             dir,
+		installedAtOpen: installed,
 	}
 
 	// open data files
@@ -717,13 +723,27 @@ func (db *DB) loadIndexFromWAL() error {
 			reader.SkipCurrentSegment()
 			continue
 		}
+		if bug("merged-next-segment-skipped") && db.installedAtOpen && reader.CurrentSegmentId() == mergeFinSegmentId+1 && db.dataFiles.ActiveSegmentID() > mergeFinSegmentId+1 {
+			// planted: an Open that installs a merge takes the first
+			// segment after the merged ones for merged too
+			reader.SkipCurrentSegment()
+			continue
+		}
 
 		chunk, position, err := reader.Next()
 		if err != nil {
 			if err == io.EOF {
 				break
 			}
+			pos := reader.CurrentChunkPosition()
+			if bug("torn-first-chunk-kept") && mergeFinSegmentId > 0 && pos.SegmentId == mergeFinSegmentId+1 && pos.BlockNumber == 0 && pos.ChunkOffset == 0 {
+				// planted: the first write after a merge's rotation, torn,
+				// is taken for damage at a merge boundary (Open fails)
+				db.options.markf("recovery: stopped at corruption")
+				return err
+			}
 			if fix("truncate-torn-tail") && errors.Is(err, wal.ErrInvalidCRC) && reader.CurrentSegmentId() == db.dataFiles.ActiveSegmentID() {
+				db.options.markf("recovery: truncated a torn tail")
 				// A write torn by a crash, at the end of the log: drop it and
 				// write on from the last whole chunk. (In an older segment,
 				// synced when it rolled, a bad chunk is damage: Open fails.)
@@ -732,6 +752,7 @@ func (db *DB) loadIndexFromWAL() error {
 				}
 				break
 			}
+			db.options.markf("recovery: stopped at corruption")
 			return err
 		}
 		// decode and get log record
