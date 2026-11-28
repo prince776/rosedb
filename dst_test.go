@@ -397,6 +397,7 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 		opts.World, opts.DirPath = w, "db"
 		if pr != nil {
 			opts.mark = pr.mark
+			pr.booted()
 		}
 		opts.Sync, opts.BytesPerSync, opts.SegmentSize = c.sync, uint32(c.bytesPerSync), c.segmentSize
 		if boots > 1 { // at the first boot it would move the whole run
