@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/experimental/shrink"
 )
 
 // The guided-exploration testbed (go-dst-kit PLAN.md E): one combined
@@ -223,7 +224,7 @@ func TestDSTGuidedCompare(t *testing.T) {
 		plant, arm, o.ExploreStrike, o.ExploreFresh, first, budget, firstAt, firstVia, thirdAt, len(rep.Failed), len(roots), ran, el.Round(time.Second), (el / time.Duration(max(ran, 1))).Round(time.Millisecond), rep.States, strings.Join(ks, "; "), strings.Join(vs, "; "))
 }
 
-// TestDSTGuidedShrink shrinks a failing path (dsttest.Shrink):
+// TestDSTGuidedShrink shrinks a failing path (experimental/shrink):
 // GUIDED_SHRINK_PATH, GUIDED_PLANT, GUIDED_SHRINK_BUDGET (150).
 func TestDSTGuidedShrink(t *testing.T) {
 	ps := os.Getenv("GUIDED_SHRINK_PATH")
@@ -240,8 +241,8 @@ func TestDSTGuidedShrink(t *testing.T) {
 	}
 	setPlant(t, os.Getenv("GUIDED_PLANT"))
 	start := time.Now()
-	s := dsttest.Shrink(guidedOpts(1), guided, p, budget)
+	s := shrink.Run(guidedOpts(1), guided, p, budget)
 	t.Logf("SHRUNK %v in %v", s, time.Since(start).Round(time.Second))
 	t.Logf("from: %.220v", s.From.Err)
-	t.Logf("to:   %.220v", s.Result.Err)
+	t.Logf("to:   %.220v", s.Shrunk.Err)
 }
