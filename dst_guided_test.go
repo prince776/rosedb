@@ -29,7 +29,7 @@ import (
 // (TestDSTDiskErrors fails on the dst branch too: Close leaves the
 // directory lock after a failed close, reads fail with EIO after a
 // reopen), so they'd mask the plants.
-var guidedFaults = fault.Enable("host.power-loss", "process.kill", "points.latency").Enable(faults.Disk...)
+var guidedFaults = fault.Enable("host.crash", "points.latency").Enable(faults.Disk...)
 
 // guidedFixes are the known fixes and the testbed's own finding (a
 // merge drops records superseded by writes not yet durable:
