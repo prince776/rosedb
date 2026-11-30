@@ -11,12 +11,14 @@ import (
 	"testing"
 
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 )
 
 // plant is a re-inserted bug and the check meant to catch it.
 type plant struct {
-	bug    string         // $DSTBUG
-	faults dsttest.Faults // the sweep it runs in
+	bug    string    // $DSTBUG
+	faults fault.Mix // the sweep it runs in
 	sc     scenario
 	check  string // a regexp the failure must match: the check that must catch it
 	why    string
@@ -38,27 +40,27 @@ var plants = []plant{
 		"D3: a rolled segment isn't synced, but DB.Sync syncs only the active one", "", 0},
 	{"buffer-until-sync", kills, scenario{}, "^D/A after a kill",
 		"D2: the WAL keeps appends in memory until Sync; a kill loses acknowledged writes", "", 0},
-	{"db-sync-noop", dsttest.Faults{}, scenario{finalPowerLoss: true}, "^D/A after a crash",
+	{"db-sync-noop", fault.Mix{}, scenario{finalPowerLoss: true}, "^D/A after a crash",
 		"the power-loss final: DB.Sync does nothing; only the final power loss can catch it (the boot check after it reports the loss)", "", 0},
-	{"stale-index-update", dsttest.Faults{}, scenario{}, "^C1:",
+	{"stale-index-update", fault.Mix{}, scenario{}, "^C1:",
 		"C1: a commit doesn't move an existing key's index entry; reads return the old value", "", 0},
-	{"get-truncates", dsttest.Faults{}, scenario{}, "^C1/C3:",
+	{"get-truncates", fault.Mix{}, scenario{}, "^C1/C3:",
 		"C3: Get drops a value's last byte", "", 0},
-	{"scan-skips-first", dsttest.Faults{}, scenario{}, "^C2:",
+	{"scan-skips-first", fault.Mix{}, scenario{}, "^C2:",
 		"C2: an iterator skips its first entry", "", 0},
-	{"merge-copies-stale", dsttest.Faults{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
+	{"merge-copies-stale", fault.Mix{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
 		"M1: merge copies superseded records; deleted or overwritten values come back", "", 0},
-	{"reopen-skips-active-segment", dsttest.Faults{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
+	{"reopen-skips-active-segment", fault.Mix{}, scenario{}, "^(R2: a clean close and reopen|quiet run)",
 		"R2 and the quiet run: recovery doesn't replay the active segment; a reopen loses writes", "", 0},
-	{"no-dir-lock", dsttest.Faults{}, scenario{}, "^E1:",
+	{"no-dir-lock", fault.Mix{}, scenario{}, "^E1:",
 		"E1: Open takes no directory lock; a second instance opens the same directory", "", 0},
 	{"", crashes, scenario{}, "^R1: Open failed",
 		"R1: upstream's own recovery, which fails on a torn tail (finding 3)", "truncate-torn-tail", 300},
 }
 
 var (
-	crashes = dsttest.Faults{Crash: true, Disk: true}
-	kills   = dsttest.Faults{Kill: true}
+	crashes = fault.Enable("host.power-loss", "points.latency").Enable(faults.Disk...)
+	kills   = fault.Enable("process.kill", "points.latency")
 )
 
 // Verifies: every check of the contract test catches the bug meant for it.
@@ -75,9 +77,9 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		}
 		sweep := "no faults"
 		switch {
-		case p.faults.Crash:
+		case p.faults.Enables("host.power-loss"):
 			sweep = "crashes"
-		case p.faults.Kill:
+		case p.faults.Enables("process.kill"):
 			sweep = "kills"
 		}
 		t.Run(name+"/"+sweep, func(t *testing.T) {

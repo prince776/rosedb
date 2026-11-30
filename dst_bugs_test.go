@@ -12,6 +12,8 @@ import (
 
 	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 )
 
 // syncedSegments: with Sync on, 64 synced puts of 4KB into 64KB segments
@@ -198,7 +200,7 @@ const knownFixes = "segment-dir-sync,merge-sync,truncate-torn-tail,iterator-merg
 // loss after the quiet run, with the known fixes on.
 func TestDSTContractFixed(t *testing.T) {
 	t.Setenv("DSTFIX", knownFixes)
-	dsttest.Run(t, contractOpts(dsttest.Faults{}), func(h *dsttest.Harness) {
+	dsttest.Run(t, contractOpts(fault.Mix{}), func(h *dsttest.Harness) {
 		contract(h, scenario{finalPowerLoss: true})
 	})
 }
@@ -208,7 +210,7 @@ func TestDSTContractFixed(t *testing.T) {
 // ordered write-back; with the known fixes on.
 func TestDSTCrashesFixed(t *testing.T) {
 	t.Setenv("DSTFIX", knownFixes)
-	dsttest.Run(t, contractOpts(dsttest.Faults{Crash: true, Disk: true}), func(h *dsttest.Harness) {
+	dsttest.Run(t, contractOpts(fault.Enable("host.power-loss", "points.latency").Enable(faults.Disk...)), func(h *dsttest.Harness) {
 		contract(h, scenario{finalPowerLoss: true}, "restarted after a crash")
 	})
 }
@@ -287,7 +289,7 @@ func tornTail(h *dsttest.Harness) {
 // truncates the active segment at a torn chunk) none.
 func TestTornTailOpens(t *testing.T) {
 	sweep := func() dsttest.Report {
-		return dsttest.Sweep(dsttest.Options{Seeds: 100, Faults: dsttest.Faults{Disk: true}, KeepGoing: true, DeterminismChecks: -1, FaultPhase: time.Second, RecoveryPhase: time.Second}, tornTail)
+		return dsttest.Sweep(dsttest.Options{Seeds: 100, Faults: fault.Enable(faults.Disk...), KeepGoing: true, DeterminismChecks: -1, FaultPhase: time.Second, RecoveryPhase: time.Second}, tornTail)
 	}
 	t.Setenv("DSTFIX", "segment-dir-sync,merge-sync")
 	rep := sweep()
@@ -405,7 +407,7 @@ func TestIteratorDuringMerge(t *testing.T) {
 // faults; with the known fixes on.
 func TestDSTKillsFixed(t *testing.T) {
 	t.Setenv("DSTFIX", knownFixes)
-	dsttest.Run(t, contractOpts(dsttest.Faults{Crash: true, Kill: true, Disk: true}), func(h *dsttest.Harness) {
+	dsttest.Run(t, contractOpts(fault.Enable("host.power-loss", "process.kill", "points.latency").Enable(faults.Disk...)), func(h *dsttest.Harness) {
 		contract(h, scenario{finalPowerLoss: true}, "restarted after a crash", "restarted after a kill")
 	})
 }
@@ -640,7 +642,7 @@ func killDuringMerge(h *dsttest.Harness) {
 // discarded whole) none.
 func TestUnfinishedMergeHint(t *testing.T) {
 	sweep := func() dsttest.Report {
-		return dsttest.Sweep(dsttest.Options{Seeds: 40, KeepGoing: true, DeterminismChecks: -1, FaultPhase: 3 * time.Second, RecoveryPhase: time.Second, Faults: dsttest.Faults{Kill: true}}, killDuringMerge)
+		return dsttest.Sweep(dsttest.Options{Seeds: 40, KeepGoing: true, DeterminismChecks: -1, FaultPhase: 3 * time.Second, RecoveryPhase: time.Second, Faults: fault.Enable("process.kill", "points.latency")}, killDuringMerge)
 	}
 	t.Setenv("DSTFIX", "segment-dir-sync,merge-sync,truncate-torn-tail,iterator-merge-safe,close-waits-merge,bytes-per-sync")
 	rep := sweep()
@@ -661,14 +663,14 @@ func TestUnfinishedMergeHint(t *testing.T) {
 	}
 }
 
-// TestDSTDiskErrors: full disks and EIO (Faults.DiskErrors) with crashes
+// TestDSTDiskErrors: full disks and EIO (disk.full and disk.errors) with crashes
 // and the usual disk faults, every known fix on. The harness retries
 // Open on disk errors, lets reads, scans and merges fail with them,
 // treats a failed append as not applied, and stops writing after a failed
 // synced commit (see run's write).
 func TestDSTDiskErrors(t *testing.T) {
 	t.Setenv("DSTFIX", knownFixes)
-	dsttest.Run(t, contractOpts(dsttest.Faults{Crash: true, Disk: true, DiskErrors: true}), func(h *dsttest.Harness) {
+	dsttest.Run(t, contractOpts(fault.Enable("host.power-loss", "disk.full", "disk.errors", "points.latency").Enable(faults.Disk...)), func(h *dsttest.Harness) {
 		contract(h, scenario{finalPowerLoss: true}, "restarted after a crash")
 	})
 }
