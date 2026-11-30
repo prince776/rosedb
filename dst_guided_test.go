@@ -13,6 +13,8 @@ import (
 
 	"github.com/prince776/go-dst-kit/dsttest"
 	"github.com/prince776/go-dst-kit/experimental/shrink"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 )
 
 // The guided-exploration testbed (go-dst-kit PLAN.md E): one combined
@@ -27,7 +29,7 @@ import (
 // (TestDSTDiskErrors fails on the dst branch too: Close leaves the
 // directory lock after a failed close, reads fail with EIO after a
 // reopen), so they'd mask the plants.
-var guidedFaults = dsttest.Faults{Crash: true, Kill: true, Disk: true}
+var guidedFaults = fault.Enable("host.power-loss", "process.kill", "points.latency").Enable(faults.Disk...)
 
 // guidedFixes are the known fixes and the testbed's own finding (a
 // merge drops records superseded by writes not yet durable:

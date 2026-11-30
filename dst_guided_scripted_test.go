@@ -11,6 +11,8 @@ import (
 
 	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 	"github.com/rosedblabs/wal"
 )
 
@@ -391,9 +393,9 @@ func TestScriptedMergeSupersededUnsynced(t *testing.T) {
 // and doesn't lose power inside I/O calls are used.
 func TestScriptedDataDirSynced(t *testing.T) {
 	qualified := 0
-	opts := dsttest.Options{Faults: dsttest.Faults{Disk: true}, FaultPhase: time.Second, RecoveryPhase: time.Second}
+	opts := dsttest.Options{Faults: fault.Enable(faults.Disk...), FaultPhase: time.Second, RecoveryPhase: time.Second}
 	fn := func(h *dsttest.Harness, m *dsttest.Machine) error {
-		if sw := h.Swarm(); !sw.DiskUnorderedDirs || sw.IOCrashProb > 0 {
+		if !h.On("disk.dirs-unordered") || h.Rate("disk.power-loss-in-io") > 0 {
 			return nil
 		}
 		qualified++
@@ -485,9 +487,9 @@ func (c *crashAfterRename) RemoveAll(name string) error {
 // MERGEFIN's rename, then Open. Fails on some seeds without
 // merge-install-ordered, on none with it.
 func TestScriptedMergeInstallOrdered(t *testing.T) {
-	opts := dsttest.Options{Faults: dsttest.Faults{Disk: true}, FaultPhase: time.Second, RecoveryPhase: time.Second}
+	opts := dsttest.Options{Faults: fault.Enable(faults.Disk...), FaultPhase: time.Second, RecoveryPhase: time.Second}
 	fn := func(h *dsttest.Harness, m *dsttest.Machine) error {
-		if sw := h.Swarm(); !sw.DiskUnorderedDirs || sw.IOCrashProb > 0 {
+		if !h.On("disk.dirs-unordered") || h.Rate("disk.power-loss-in-io") > 0 {
 			return nil
 		}
 		w := m.World()

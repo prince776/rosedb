@@ -15,6 +15,7 @@ import (
 
 	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
 	"github.com/rosedblabs/wal"
 )
 
@@ -916,7 +917,7 @@ func checkScan(h *dsttest.Harness, w *dst.World, m *model, db *DB, reverse bool,
 	h.Sometimes("scan checked")
 }
 
-func contractOpts(f dsttest.Faults) dsttest.Options {
+func contractOpts(f fault.Mix) dsttest.Options {
 	return dsttest.Options{Seeds: 200, Faults: f, FaultPhase: 5 * time.Second, RecoveryPhase: 3 * time.Second}
 }
 
@@ -943,7 +944,7 @@ func logDir(w *dst.World, dir string) {
 // errDiskSkip marks a read that failed with a disk error: nothing to check.
 var errDiskSkip = errors.New("read failed with a disk error")
 
-// diskErr reports a disk error (Faults.DiskErrors): ENOSPC or EIO.
+// diskErr reports a disk error (disk.full and disk.errors): ENOSPC or EIO.
 func diskErr(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EIO)
 }
