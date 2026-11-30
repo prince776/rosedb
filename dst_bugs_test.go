@@ -407,7 +407,7 @@ func TestIteratorDuringMerge(t *testing.T) {
 // faults; with the known fixes on.
 func TestDSTKillsFixed(t *testing.T) {
 	t.Setenv("DSTFIX", knownFixes)
-	dsttest.Run(t, contractOpts(fault.Enable("host.power-loss", "process.kill", "points.latency").Enable(faults.Disk...)), func(h *dsttest.Harness) {
+	dsttest.Run(t, contractOpts(fault.Enable("host.crash", "points.latency").Enable(faults.Disk...)), func(h *dsttest.Harness) {
 		contract(h, scenario{finalPowerLoss: true}, "restarted after a crash", "restarted after a kill")
 	})
 }

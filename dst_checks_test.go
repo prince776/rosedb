@@ -77,9 +77,9 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		}
 		sweep := "no faults"
 		switch {
-		case p.faults.Enables("host.power-loss"):
+		case (p.faults.Enables("host.power-loss") || p.faults.Enables("host.crash")):
 			sweep = "crashes"
-		case p.faults.Enables("process.kill"):
+		case (p.faults.Enables("process.kill") || p.faults.Enables("host.crash")):
 			sweep = "kills"
 		}
 		t.Run(name+"/"+sweep, func(t *testing.T) {
