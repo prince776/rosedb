@@ -23,8 +23,8 @@ func syncedSegments(h *dsttest.Harness) {
 	const n = 64
 	written := 0
 	checked, lost := false, 0
-	var mach *dsttest.Machine
-	mach = h.Machine("db", func(w *dst.World) {
+	var mach *dsttest.Host
+	mach = h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.Sync, opts.SegmentSize = w, "db", true, 64*KB
 		db, err := Open(opts)
@@ -99,8 +99,8 @@ func mergedPowerLoss(h *dsttest.Harness) {
 	const keys, puts = 16, 96
 	done, checked := false, false
 	var bad error
-	var mach *dsttest.Machine
-	mach = h.Machine("db", func(w *dst.World) {
+	var mach *dsttest.Host
+	mach = h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.Sync, opts.SegmentSize = w, "db", true, 64*KB
 		db, err := Open(opts)
@@ -223,8 +223,8 @@ func tornTail(h *dsttest.Harness) {
 	const n, synced = 40, 10
 	done, checked := false, false
 	var bad error
-	var mach *dsttest.Machine
-	mach = h.Machine("db", func(w *dst.World) {
+	var mach *dsttest.Host
+	mach = h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.SegmentSize = w, "db", 1*MB
 		db, err := Open(opts)
@@ -312,7 +312,7 @@ func TestTornTailOpens(t *testing.T) {
 // must yield all 8 keys, without error (C2).
 func scanDuringMerge(h *dsttest.Harness) {
 	const keys = 8
-	h.Machine("db", func(w *dst.World) {
+	h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.SegmentSize = w, "db", 64*KB
 		db, err := Open(opts)
@@ -420,7 +420,7 @@ func TestDSTKillsFixed(t *testing.T) {
 func closeDuringMerge(odd *int) func(h *dsttest.Harness) {
 	return func(h *dsttest.Harness) {
 		const keys = 16
-		h.Machine("db", func(w *dst.World) {
+		h.Host("db", func(w *dst.World) {
 			r := w.Rand()
 			opts := DefaultOptions
 			opts.World, opts.DirPath, opts.SegmentSize, opts.Sync = w, "db", 16*KB, true
@@ -516,8 +516,8 @@ func bytesPerSyncPuts(h *dsttest.Harness) {
 	const n, slack = 64, 4
 	written := 0
 	checked, kept := false, 0
-	var mach *dsttest.Machine
-	mach = h.Machine("db", func(w *dst.World) {
+	var mach *dsttest.Host
+	mach = h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.SegmentSize = w, "db", 1024*KB
 		opts.Sync, opts.BytesPerSync = false, 4*KB
@@ -593,7 +593,7 @@ func killDuringMerge(h *dsttest.Harness) {
 	const keys = 12
 	last := map[int]int{}     // key -> last acknowledged version
 	inflight := [2]int{-1, 0} // the put a kill may interrupt: key, version
-	h.Machine("db", func(w *dst.World) {
+	h.Host("db", func(w *dst.World) {
 		r := w.Rand()
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.SegmentSize, opts.Sync = w, "db", 16*KB, true

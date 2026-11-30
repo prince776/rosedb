@@ -37,7 +37,7 @@ func smoke(h *dsttest.Harness) {
 	model := map[string][]byte{} // what the writer last wrote; nil: deleted
 	var finalErr error
 	finished := false
-	h.Machine("db", func(w *dst.World) {
+	h.Host("db", func(w *dst.World) {
 		opts := DefaultOptions
 		opts.World, opts.DirPath, opts.SegmentSize = w, "db", 256*KB
 		db, err := Open(opts)

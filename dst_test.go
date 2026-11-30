@@ -382,8 +382,8 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 	boots, bootChecks := 0, 0
 	quietDone := false // the quiet run after the fault phase finished
 	var quietErr error
-	var mach *dsttest.Machine
-	mach = h.Machine("db", func(w *dst.World) {
+	var mach *dsttest.Host
+	mach = h.Host("db", func(w *dst.World) {
 		boots++
 		opts := DefaultOptions
 		opts.World, opts.DirPath = w, "db"
