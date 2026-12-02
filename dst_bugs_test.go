@@ -489,7 +489,11 @@ func closeDuringMerge() func(h *dsttest.Harness) {
 // Merge(true) doesn't install on a closed database) none.
 func TestCloseDuringMerge(t *testing.T) {
 	sweep := func() (dsttest.Report, int) {
-		rep := dsttest.Sweep(t, dsttest.Options{Seeds: 40, KeepGoing: true, DeterminismChecks: -1, FaultPhase: 2 * time.Second, RecoveryPhase: time.Second}, closeDuringMerge())
+		// The writer puts without pause, and a seed's fsync can draw a few
+		// µs: such a seed takes more than the default 10M steps to
+		// finish its 3s (seed 1 with the fix: 13.8M), and hit that limit
+		// rather than any bug. The limit changes no choice.
+		rep := dsttest.Sweep(t, dsttest.Options{Seeds: 40, KeepGoing: true, DeterminismChecks: -1, FaultPhase: 2 * time.Second, RecoveryPhase: time.Second, MaxSteps: 40_000_000}, closeDuringMerge())
 		return rep, len(rep.Notes("odd merge error"))
 	}
 	// Both sweeps first, then the checks (dsttest.Runner).
