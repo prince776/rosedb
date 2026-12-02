@@ -59,7 +59,7 @@ var plants = []plant{
 }
 
 var (
-	crashes = fault.Enable("host.power-loss", "points.latency").Enable(faults.Disk...)
+	crashes = fault.Enable("host.power-loss", "points.latency").Enable(faults.Disk()...)
 	kills   = fault.Enable("process.kill", "points.latency")
 )
 
@@ -92,7 +92,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 			if p.seeds > 0 {
 				o.Seeds = p.seeds
 			}
-			rep := dsttest.Sweep(o, func(h *dsttest.Harness) { contract(h, p.sc) })
+			rep := dsttest.Sweep(t, o, func(h *dsttest.Harness) { contract(h, p.sc) })
 			byCheck := 0
 			re := regexp.MustCompile(p.check)
 			labels := map[string]int{} // every failure, by the check that made it

@@ -431,7 +431,7 @@ func contract(h *dsttest.Harness, sc scenario, expect ...string) {
 				}
 			}
 		}
-		w.Logf("model: recovered state %d of %d (durable %d): %s", s, len(m.ops), m.durable, m.describe(s))
+		dst.Logf(w, "model: recovered state %d of %d (durable %d): %s", s, len(m.ops), m.durable, m.describe(s))
 		m.truncate(s, kill)
 		m.opened()
 		bootChecks++
@@ -537,9 +537,9 @@ func run(h *dsttest.Harness, w *dst.World, m *model, db *DB, opts Options, c cfg
 			}
 			d := cur
 			reopen := r.IntN(2) == 0
-			w.Logf("merge(%v): start, after op %d", reopen, len(m.ops))
+			dst.Logf(w, "merge(%v): start, after op %d", reopen, len(m.ops))
 			err := d.Merge(reopen)
-			w.Logf("merge(%v): end: %v", reopen, err)
+			dst.Logf(w, "merge(%v): end: %v", reopen, err)
 			switch {
 			case err == nil:
 				h.Sometimes(fmt.Sprintf("merge completed (reopen %v)", reopen))
@@ -584,12 +584,12 @@ func run(h *dsttest.Harness, w *dst.World, m *model, db *DB, opts Options, c cfg
 	stopWriting := false // after a synced commit failed: see write
 	write := func(name string, writes []kv, do func() error, synced bool) bool {
 		i := m.invoke(name, writes)
-		w.Logf("model: invoke op %d: %s", i, name)
+		dst.Logf(w, "model: invoke op %d: %s", i, name)
 		err := do()
 		switch {
 		case err == nil:
 			m.acked(i, synced || c.sync)
-			w.Logf("model: acked op %d (durable %d)", i, m.durable)
+			dst.Logf(w, "model: acked op %d (durable %d)", i, m.durable)
 			if len(writes) > 0 && m.vals[writes[0].id].size > 32*KB {
 				h.Sometimes("value spanning blocks")
 			}
@@ -692,7 +692,7 @@ func run(h *dsttest.Harness, w *dst.World, m *model, db *DB, opts Options, c cfg
 				break
 			}
 			h.Sometimes("second open refused")
-			w.Logf("writer: close, after op %d", len(m.ops))
+			dst.Logf(w, "writer: close, after op %d", len(m.ops))
 			if err := cur.Close(); err != nil && !diskErr(err) {
 				fail("close: %v", err)
 				life.Unlock()
@@ -706,7 +706,7 @@ func run(h *dsttest.Harness, w *dst.World, m *model, db *DB, opts Options, c cfg
 			}
 			cur = d
 			m.opened()
-			w.Logf("writer: reopened")
+			dst.Logf(w, "writer: reopened")
 			if got, err := readAllRetrying(w, cur, m); err != nil {
 				fail("after a clean reopen: %v", err)
 			} else if want := m.states[len(m.states)-1]; !slices.Equal(got, want) {
@@ -806,7 +806,7 @@ func valuesIn(m *model, k, lo, hi int) []uint32 {
 // held a value throughout present.
 func checkScan(h *dsttest.Harness, w *dst.World, m *model, db *DB, reverse bool, fail func(string, ...any)) {
 	from := m.now()
-	w.Logf("scan: start (reverse %v), after op %d; the index holds %d keys", reverse, len(m.ops), db.index.Size())
+	dst.Logf(w, "scan: start (reverse %v), after op %d; the index holds %d keys", reverse, len(m.ops), db.index.Size())
 	it := db.NewIterator(IteratorOptions{Reverse: reverse})
 	type item struct {
 		k  int
@@ -839,9 +839,9 @@ func checkScan(h *dsttest.Harness, w *dst.World, m *model, db *DB, reverse bool,
 			return
 		}
 		items = append(items, item{k, id})
-		w.Logf("scan: k%02d = %d", k, id)
+		dst.Logf(w, "scan: k%02d = %d", k, id)
 	}
-	w.Logf("scan: end, after op %d", len(m.ops))
+	dst.Logf(w, "scan: end, after op %d", len(m.ops))
 	err := it.Err()
 	it.Close()
 	if err != nil {
@@ -900,7 +900,7 @@ func logDir(w *dst.World, dir string) {
 			parts = append(parts, fmt.Sprintf("%s:%d", e.Name(), info.Size()))
 		}
 	}
-	w.Logf("files in %s: %s", dir, strings.Join(parts, " "))
+	dst.Logf(w, "files in %s: %s", dir, strings.Join(parts, " "))
 }
 
 // errDiskSkip marks a read that failed with a disk error: nothing to check.
